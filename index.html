@@ -1,0 +1,866 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aoi のスタートページ</title>
+<meta name="description" content="Aoi-Avent の GitHub Pages とリポジトリへの入口。Windows XP / Vista 風スタートページ。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='5' width='28' height='22' rx='4' fill='%232457c5'/%3E%3Cpath d='M2 12h28v11a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4z' fill='%23ece9d8'/%3E%3Ccircle cx='7' cy='8.5' r='1.6' fill='%23fff'/%3E%3Ccircle cx='12' cy='8.5' r='1.6' fill='%23ffd24d'/%3E%3C/svg%3E">
+<style>
+*{box-sizing:border-box}
+:root{
+  --taskbar-h:44px;
+  --font:"Tahoma","MS UI Gothic","Hiragino Kaku Gothic ProN",sans-serif;
+}
+html,body{height:100%}
+body{
+  margin:0;overflow:hidden;font-family:var(--font);font-size:13px;color:#111;
+  -webkit-font-smoothing:antialiased;
+}
+/* ---------- wallpaper ---------- */
+body[data-theme="xp"]{
+  background:
+    radial-gradient(120% 55% at 78% 108%, #7ec850 0 42%, transparent 43%),
+    radial-gradient(90% 48% at 12% 112%, #5db53a 0 40%, transparent 41%),
+    radial-gradient(60% 30% at 88% 18%, rgba(255,255,255,.95) 0 18%, transparent 42%),
+    radial-gradient(45% 22% at 30% 10%, rgba(255,255,255,.9) 0 16%, transparent 40%),
+    linear-gradient(180deg,#2f7fe0 0%,#5aa7ec 34%,#a8d4f5 58%,#cfe9b8 78%,#79c24a 100%);
+}
+body[data-theme="vista"]{
+  --font:"Segoe UI","Hiragino Kaku Gothic ProN",sans-serif;
+  background:
+    radial-gradient(70% 90% at 85% 0%, rgba(64,224,208,.55), transparent 55%),
+    radial-gradient(60% 80% at 8% 100%, rgba(30,160,90,.6), transparent 55%),
+    radial-gradient(50% 60% at 55% 45%, rgba(120,200,255,.35), transparent 60%),
+    linear-gradient(160deg,#0b3d5c 0%,#0e6e7e 38%,#1a9e7a 68%,#0a4d3a 100%);
+}
+#desktop{position:absolute;inset:0 0 var(--taskbar-h) 0}
+/* ---------- desktop icons ---------- */
+#icons{
+  position:absolute;top:14px;left:14px;bottom:8px;width:104px;
+  display:flex;flex-direction:column;flex-wrap:wrap;align-content:flex-start;gap:6px 10px;
+}
+.dicon{
+  width:92px;padding:8px 4px 6px;border:1px dotted transparent;border-radius:4px;
+  background:none;color:#fff;text-align:center;cursor:pointer;font:inherit;
+  text-shadow:1px 1px 2px rgba(0,0,0,.85),0 0 6px rgba(0,0,0,.4);
+}
+.dicon:hover{background:rgba(255,255,255,.16)}
+.dicon:focus-visible{outline:1px dotted #fff;background:rgba(40,90,200,.45)}
+.dicon .glyph{width:40px;height:40px;margin:0 auto 4px;filter:drop-shadow(1px 2px 2px rgba(0,0,0,.45))}
+.dicon .glyph svg{width:100%;height:100%}
+.dicon .label{font-size:11.5px;line-height:1.25;word-break:break-all;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+/* ---------- window ---------- */
+#window{
+  position:absolute;left:50%;top:3.5%;transform:translateX(-50%);
+  width:min(1180px,calc(100vw - 150px));height:min(860px,calc(100vh - var(--taskbar-h) - 34px));
+  display:flex;flex-direction:column;overflow:hidden;
+}
+#window.maximized{left:0!important;top:0!important;transform:none;width:100vw;height:calc(100vh - var(--taskbar-h))}
+#window.minimized{display:none}
+body[data-theme="xp"] #window{
+  background:#ece9d8;border:1px solid #0831d9;border-top:none;border-radius:10px 10px 6px 6px;
+  box-shadow:2px 4px 18px rgba(0,20,80,.5), inset 0 0 0 1px rgba(255,255,255,.35);
+}
+body[data-theme="vista"] #window{
+  background:rgba(215,232,245,.72);border:1px solid rgba(20,40,60,.55);border-radius:9px;
+  box-shadow:0 10px 42px rgba(0,10,30,.55), inset 0 0 0 1px rgba(255,255,255,.65);
+  backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);
+}
+#titlebar{
+  flex:none;display:flex;align-items:center;gap:7px;padding:6px 7px 6px 10px;
+  color:#fff;font-weight:700;font-size:13.5px;letter-spacing:.02em;cursor:move;user-select:none;touch-action:none;
+}
+body[data-theme="xp"] #titlebar{
+  background:linear-gradient(180deg,#0997ff 0%,#0053ee 8%,#0050ee 40%,#06f 88%,#06f 93%,#005bff 95%,#003dd7 100%);
+  border-radius:9px 9px 0 0;text-shadow:1px 1px 2px rgba(0,0,60,.8);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55);
+}
+body[data-theme="vista"] #titlebar{
+  background:linear-gradient(180deg,rgba(255,255,255,.5),rgba(255,255,255,.08) 45%,rgba(0,0,0,.06));
+  color:#10222e;text-shadow:0 0 8px #fff,0 0 3px #fff;font-weight:600;
+}
+#titlebar .ticon{width:17px;height:17px;flex:none}
+#titlebar .ticon svg{width:100%;height:100%}
+#titlebar .ttitle{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wbtn{
+  flex:none;width:21px;height:21px;border-radius:3px;border:1px solid rgba(255,255,255,.85);
+  color:#fff;font-size:12px;line-height:1;cursor:pointer;display:grid;place-items:center;padding:0;
+  background:linear-gradient(180deg,#5b8df6,#2f5fe0 45%,#2450c8);
+}
+.wbtn:hover{filter:brightness(1.18)}
+.wbtn.close{background:linear-gradient(180deg,#f3a48f,#e8735a 40%,#d84a2e)}
+body[data-theme="vista"] .wbtn{width:28px;height:19px;border-radius:0 0 4px 4px;border-color:rgba(20,40,60,.5);
+  background:linear-gradient(180deg,rgba(255,255,255,.75),rgba(160,190,215,.55));color:#1c3444}
+body[data-theme="vista"] .wbtn.close{width:44px;background:linear-gradient(180deg,#f2b8a6,#d96a4e 50%,#b83c22);color:#fff}
+/* menu + toolbar */
+#menubar{flex:none;display:flex;gap:2px;padding:3px 6px 0}
+#menubar button{border:1px solid transparent;background:none;font:inherit;font-size:12.5px;padding:2px 8px;cursor:pointer;border-radius:2px}
+#menubar button:hover{border-color:#b8b29a;background:#fff8}
+body[data-theme="vista"] #menubar button:hover{border-color:rgba(90,140,180,.6);background:rgba(255,255,255,.55)}
+#toolbar{flex:none;display:flex;align-items:center;gap:6px;padding:6px 8px;flex-wrap:wrap}
+.tbtn{
+  display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:12.5px;cursor:pointer;
+  padding:4px 10px;border-radius:3px;border:1px solid #aca899;background:linear-gradient(180deg,#fdfdf8,#ece9d8 55%,#e2ddc8);
+}
+.tbtn:hover{border-color:#e8a33d;box-shadow:inset 0 0 0 1px #ffd88a}
+.tbtn:active{background:#e6e2cf}
+.tbtn[aria-pressed="true"]{background:linear-gradient(180deg,#cfe3ff,#a9c8f5);border-color:#5b83c4}
+body[data-theme="vista"] .tbtn{border-color:rgba(80,120,155,.65);background:linear-gradient(180deg,rgba(255,255,255,.9),rgba(205,225,242,.75) 50%,rgba(175,205,230,.8));border-radius:4px}
+body[data-theme="vista"] .tbtn[aria-pressed="true"]{background:linear-gradient(180deg,#eaf6ff,#b9dcf7 50%,#93c6ee)}
+#addrwrap{flex:1;min-width:180px;display:flex;align-items:center;gap:6px}
+#addrwrap label{font-size:12.5px;color:#444}
+#address{
+  flex:1;font:inherit;font-size:12.5px;padding:4px 8px;background:#fff;
+  border:1px solid #7f7f7f;box-shadow:inset 1px 1px 3px rgba(0,0,0,.14);min-width:0;
+}
+body[data-theme="vista"] #address{border-color:rgba(80,120,155,.7);border-radius:3px;background:rgba(255,255,255,.92)}
+#search{
+  font:inherit;font-size:12.5px;padding:4px 8px;width:190px;background:#fff;
+  border:1px solid #7f7f7f;box-shadow:inset 1px 1px 3px rgba(0,0,0,.14);
+}
+body[data-theme="vista"] #search{border-color:rgba(80,120,155,.7);border-radius:3px;background:rgba(255,255,255,.92)}
+/* ---------- explorer body ---------- */
+#explorer{flex:1;display:flex;min-height:0;margin:0 4px}
+body[data-theme="xp"] #explorer{border:1px solid #919b9c;background:#fff}
+body[data-theme="vista"] #explorer{border:1px solid rgba(80,120,155,.55);background:rgba(255,255,255,.88);border-radius:3px}
+#sidebar{
+  flex:none;width:212px;overflow-y:auto;padding:12px 10px;display:flex;flex-direction:column;gap:12px;
+}
+body[data-theme="xp"] #sidebar{background:linear-gradient(180deg,#7aa5e8 0%,#6375d6 55%,#5a68c9 100%)}
+body[data-theme="vista"] #sidebar{background:linear-gradient(180deg,rgba(190,220,245,.65),rgba(215,235,250,.35));border-right:1px solid rgba(120,160,195,.45)}
+.panel{border-radius:5px;overflow:hidden}
+body[data-theme="xp"] .panel{background:#f1f0ff;box-shadow:1px 1px 3px rgba(20,30,90,.35)}
+body[data-theme="vista"] .panel{background:rgba(255,255,255,.72);border:1px solid rgba(120,160,195,.4)}
+.panel h3{margin:0;padding:6px 10px;font-size:12.5px;color:#215dc6;cursor:default}
+body[data-theme="xp"] .panel h3{background:linear-gradient(90deg,#fff,#c6d3f7);border-radius:5px 5px 0 0}
+body[data-theme="vista"] .panel h3{color:#1c4d6e;background:linear-gradient(180deg,rgba(255,255,255,.8),rgba(200,225,245,.5))}
+.panel .body{padding:7px 10px 9px}
+.side-link{
+  display:flex;justify-content:space-between;align-items:center;width:100%;gap:6px;
+  background:none;border:none;font:inherit;font-size:12.5px;color:#215dc6;cursor:pointer;
+  padding:3px 2px;text-align:left;border-radius:2px;
+}
+.side-link:hover{text-decoration:underline}
+.side-link.active{font-weight:700;color:#0b3d91}
+.side-link .count{color:#666;font-size:11.5px;text-decoration:none}
+body[data-theme="vista"] .side-link{color:#1c5d8a}
+#detail{font-size:12px;line-height:1.55;color:#333;word-break:break-word}
+#detail b{color:#111}
+#detail .muted{color:#777}
+#main{flex:1;min-width:0;display:flex;flex-direction:column}
+#mainhead{flex:none;padding:12px 16px 8px;display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap}
+#mainhead h1{margin:0;font-size:21px;font-weight:400;color:#215dc6}
+body[data-theme="vista"] #mainhead h1{color:#14425f}
+#mainhead .sub{color:#666;font-size:12px;padding-bottom:3px}
+#filterbar{flex:none;display:flex;gap:6px;align-items:center;padding:2px 16px 10px;flex-wrap:wrap}
+.chip{
+  font:inherit;font-size:12px;cursor:pointer;padding:3px 11px;border-radius:11px;
+  border:1px solid #aca899;background:linear-gradient(180deg,#fdfdf8,#ece9d8);
+}
+.chip[aria-pressed="true"]{background:linear-gradient(180deg,#5b8df6,#2f5fe0);color:#fff;border-color:#2450c8;font-weight:700}
+body[data-theme="vista"] .chip{border-color:rgba(80,120,155,.6);background:linear-gradient(180deg,#fff,rgba(205,225,242,.8))}
+body[data-theme="vista"] .chip[aria-pressed="true"]{background:linear-gradient(180deg,#7fc4ee,#2e86c4);border-color:#1c5d8a}
+#filterbar select{font:inherit;font-size:12px;padding:3px 4px;margin-left:auto}
+#cards{flex:1;overflow-y:auto;padding:2px 16px 18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(248px,1fr));gap:12px}
+.card{
+  position:relative;border:1px solid #d4d0c8;border-radius:6px;padding:12px 13px 11px;background:#fffdf6;
+  cursor:pointer;display:flex;flex-direction:column;gap:6px;min-height:132px;
+}
+.card:hover{border-color:#7aa5e8;box-shadow:0 2px 8px rgba(40,90,200,.18)}
+.card.selected{border-color:#2f5fe0;box-shadow:0 0 0 2px #a9c8f5}
+body[data-theme="vista"] .card{background:rgba(255,255,255,.85);border-color:rgba(140,175,205,.55);border-radius:7px}
+body[data-theme="vista"] .card:hover{border-color:#4da3d8;box-shadow:0 3px 12px rgba(30,110,170,.25)}
+.card .top{display:flex;gap:9px;align-items:flex-start}
+.card .glyph{flex:none;width:34px;height:34px}
+.card .glyph svg{width:100%;height:100%}
+.card h2{margin:1px 0 0;font-size:14.5px;line-height:1.3;word-break:break-all}
+.card h2 a{color:#0b3d91;text-decoration:none}
+.card h2 a:hover{text-decoration:underline}
+.card .desc{color:#444;font-size:12.5px;line-height:1.5;flex:1;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.card .meta{display:flex;gap:10px;flex-wrap:wrap;color:#777;font-size:11.5px;align-items:center}
+.langdot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px;vertical-align:-1px;border:1px solid rgba(0,0,0,.2)}
+.badge{font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:8px;color:#fff;background:#3c9a3c}
+.badge.repo{background:#8a8a7a}
+.badge.self{background:#7a4fc9}
+.card .actions{display:flex;gap:6px;margin-top:2px}
+.abtn{
+  font:inherit;font-size:12px;cursor:pointer;padding:4px 12px;border-radius:3px;text-decoration:none;
+  border:1px solid #aca899;background:linear-gradient(180deg,#fdfdf8,#ece9d8 55%,#e2ddc8);color:#111;
+  display:inline-flex;align-items:center;gap:4px;
+}
+.abtn:hover{border-color:#e8a33d}
+.abtn.primary{background:linear-gradient(180deg,#8fd08f,#4caf50 55%,#3c9a3c);border-color:#2e7d32;color:#fff;font-weight:700}
+body[data-theme="vista"] .abtn{border-color:rgba(80,120,155,.6);background:linear-gradient(180deg,#fff,rgba(205,225,242,.85));border-radius:4px}
+body[data-theme="vista"] .abtn.primary{background:linear-gradient(180deg,#a8ddb0,#4caf50 55%,#35803a)}
+.pin{
+  position:absolute;top:7px;right:8px;border:none;background:none;cursor:pointer;font-size:16px;
+  color:#c9c4b2;padding:2px;line-height:1;
+}
+.pin:hover{color:#e8a33d}
+.pin.on{color:#f0a500;text-shadow:0 1px 2px rgba(0,0,0,.25)}
+.list .card{min-height:0;flex-direction:row;align-items:center}
+.list{display:flex;flex-direction:column;gap:7px}
+.list .card .desc{-webkit-line-clamp:1}
+.list .card .top{flex:1;min-width:0}
+.empty{padding:44px 20px;text-align:center;color:#777;line-height:1.8}
+#statusbar{
+  flex:none;display:flex;gap:16px;align-items:center;padding:4px 10px;font-size:11.5px;color:#333;flex-wrap:wrap;
+}
+body[data-theme="xp"] #statusbar{border-top:1px solid #d4d0c8}
+#statusbar .spacer{flex:1}
+#refreshBtn{font:inherit;font-size:11.5px;cursor:pointer;padding:2px 10px;border:1px solid #aca899;border-radius:3px;background:linear-gradient(180deg,#fdfdf8,#ece9d8)}
+#refreshBtn:disabled{opacity:.55;cursor:wait}
+.spin{display:inline-block;animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+/* ---------- start menu ---------- */
+#startmenu{
+  position:absolute;left:0;bottom:var(--taskbar-h);width:min(430px,96vw);max-height:calc(100vh - var(--taskbar-h) - 12px);
+  display:none;flex-direction:column;overflow:hidden;z-index:30;
+}
+#startmenu.open{display:flex}
+body[data-theme="xp"] #startmenu{border-radius:10px 10px 0 0;box-shadow:3px -2px 16px rgba(0,20,80,.5);border:1px solid #0831d9;border-bottom:none}
+body[data-theme="vista"] #startmenu{border-radius:10px 10px 0 0;box-shadow:0 -4px 30px rgba(0,10,30,.55);
+  background:rgba(30,50,70,.55);backdrop-filter:blur(16px) saturate(1.5);-webkit-backdrop-filter:blur(16px) saturate(1.5);
+  border:1px solid rgba(255,255,255,.4);border-bottom:none}
+#sm-head{display:flex;align-items:center;gap:11px;padding:12px 14px;color:#fff;font-weight:700;font-size:15px}
+body[data-theme="xp"] #sm-head{background:linear-gradient(180deg,#1c6fe8,#2f7fe8 60%,#3c8bf0);text-shadow:1px 1px 2px rgba(0,0,60,.7)}
+body[data-theme="vista"] #sm-head{background:linear-gradient(180deg,rgba(255,255,255,.28),rgba(255,255,255,.05));text-shadow:0 1px 4px rgba(0,0,0,.7)}
+#sm-head img{width:44px;height:44px;border-radius:6px;border:2px solid rgba(255,255,255,.85);background:#fff}
+#sm-body{display:flex;min-height:0}
+#sm-left{flex:1.25;overflow-y:auto;padding:8px 6px;max-height:52vh}
+#sm-right{flex:1;overflow-y:auto;padding:8px 6px;max-height:52vh}
+body[data-theme="xp"] #sm-left{background:#fff}
+body[data-theme="xp"] #sm-right{background:#d3e5fa;border-left:1px solid #95bdee}
+body[data-theme="vista"] #sm-left{background:rgba(255,255,255,.92)}
+body[data-theme="vista"] #sm-right{background:rgba(20,40,60,.35)}
+.sm-item{
+  display:flex;gap:9px;align-items:center;width:100%;text-align:left;background:none;border:none;
+  font:inherit;font-size:12.5px;padding:6px 8px;cursor:pointer;border-radius:3px;color:#111;text-decoration:none;
+}
+.sm-item:hover{background:#2f5fe0;color:#fff}
+.sm-item .glyph{flex:none;width:26px;height:26px}
+.sm-item .glyph svg{width:100%;height:100%}
+.sm-item small{display:block;color:#888;font-size:11px}
+.sm-item:hover small{color:#dbe7ff}
+#sm-right .sm-item{color:#0b3d91;font-weight:700}
+body[data-theme="vista"] #sm-right .sm-item{color:#eaf4ff}
+#sm-right .sm-item:hover{background:rgba(255,255,255,.22);color:#fff}
+.sm-sep{height:1px;background:#d4d0c8;margin:6px 8px}
+#sm-foot{display:flex;justify-content:flex-end;gap:8px;padding:9px 12px}
+body[data-theme="xp"] #sm-foot{background:linear-gradient(180deg,#3c8bf0,#1c6fe8)}
+body[data-theme="vista"] #sm-foot{background:rgba(15,30,48,.55)}
+#sm-foot button{
+  font:inherit;font-size:12.5px;cursor:pointer;color:#fff;border:1px solid rgba(255,255,255,.7);
+  border-radius:4px;padding:5px 14px;background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,.05));
+}
+#sm-foot button:hover{background:rgba(255,255,255,.3)}
+/* ---------- taskbar ---------- */
+#taskbar{
+  position:absolute;left:0;right:0;bottom:0;height:var(--taskbar-h);z-index:40;
+  display:flex;align-items:stretch;gap:8px;padding-right:0;
+}
+body[data-theme="xp"] #taskbar{
+  background:linear-gradient(180deg,#3f8cf3 0%,#245edb 9%,#245edb 18%,#1c50c8 92%,#1941a5 100%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.5);
+}
+body[data-theme="vista"] #taskbar{
+  background:linear-gradient(180deg,rgba(90,120,150,.55),rgba(25,45,65,.72) 45%,rgba(10,25,40,.85));
+  backdrop-filter:blur(14px) saturate(1.5);-webkit-backdrop-filter:blur(14px) saturate(1.5);
+  border-top:1px solid rgba(255,255,255,.45);
+}
+#startbtn{
+  flex:none;border:none;cursor:pointer;color:#fff;font:inherit;font-weight:700;font-style:italic;
+  font-size:17px;padding:0 26px 2px 20px;display:flex;align-items:center;gap:8px;
+  text-shadow:1px 1px 3px rgba(0,60,0,.8);
+}
+body[data-theme="xp"] #startbtn{
+  background:linear-gradient(180deg,#5eac56 0%,#3c873c 12%,#3c873c 80%,#2e6b2e 100%);
+  border-radius:0 14px 16px 0;box-shadow:inset -2px 0 4px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.55);
+}
+body[data-theme="xp"] #startbtn:hover{filter:brightness(1.12)}
+body[data-theme="vista"] #startbtn{
+  width:52px;padding:0;justify-content:center;font-size:0;font-style:normal;
+  background:radial-gradient(circle at 50% 32%,#bfe8ff 0%,#4da3d8 38%,#1c5d8a 72%,#0e3d5c 100%);
+  border-radius:50%;height:52px;margin:-9px 0 0 10px;align-self:flex-start;
+  border:2px solid rgba(255,255,255,.75);box-shadow:0 3px 10px rgba(0,10,30,.6),inset 0 2px 5px rgba(255,255,255,.8);
+}
+body[data-theme="vista"] #startbtn:hover{filter:brightness(1.18)}
+#startbtn .flag{width:20px;height:20px;flex:none}
+body[data-theme="vista"] #startbtn .flag{width:26px;height:26px}
+.taskbtn{
+  align-self:center;display:flex;align-items:center;gap:7px;max-width:230px;
+  font:inherit;font-size:12.5px;color:#fff;cursor:pointer;padding:7px 14px;border-radius:4px;
+  border:1px solid rgba(255,255,255,.35);background:linear-gradient(180deg,rgba(255,255,255,.28),rgba(255,255,255,.06));
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.taskbtn.active{background:linear-gradient(180deg,rgba(0,0,0,.28),rgba(0,0,0,.12));box-shadow:inset 1px 1px 4px rgba(0,0,0,.4)}
+.taskbtn:hover{filter:brightness(1.15)}
+.taskbtn .glyph{width:16px;height:16px;flex:none}
+.taskbtn .glyph svg{width:100%;height:100%}
+#tray{
+  margin-left:auto;flex:none;display:flex;align-items:center;gap:12px;color:#fff;
+  padding:0 16px;font-size:12.5px;text-shadow:1px 1px 2px rgba(0,0,40,.7);
+}
+body[data-theme="xp"] #tray{background:linear-gradient(180deg,#1290e9,#0d6fd0 50%,#0a5cb4);box-shadow:inset 2px 0 4px rgba(0,0,0,.25)}
+#clock{text-align:center;line-height:1.25}
+#clock small{display:block;font-size:10.5px;opacity:.9}
+/* toast */
+#toast{
+  position:absolute;right:16px;bottom:calc(var(--taskbar-h) + 14px);z-index:50;max-width:min(360px,90vw);
+  padding:12px 15px;border-radius:8px;font-size:12.5px;line-height:1.6;display:none;
+  background:#ffffe1;border:1px solid #aca899;box-shadow:2px 3px 12px rgba(0,0,0,.35);color:#222;
+}
+#toast.show{display:block}
+#toast b{display:block;margin-bottom:2px}
+@media (max-width:900px){
+  #icons{display:none}
+  #window{width:calc(100vw - 12px);top:6px;height:calc(100vh - var(--taskbar-h) - 12px)}
+  #sidebar{display:none}
+  #search{width:130px}
+  .taskbtn span{display:none}
+  .taskbtn{padding:7px 9px}
+}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+</style>
+</head>
+<body data-theme="xp">
+<div id="desktop">
+  <nav id="icons" aria-label="公開中ページへのショートカット"></nav>
+
+  <section id="window" aria-label="スタートページ">
+    <div id="titlebar">
+      <span class="ticon" id="titleIcon"></span>
+      <span class="ttitle">Aoi のスタートページ — GitHub Pages &amp; リポジトリ</span>
+      <button class="wbtn" id="minBtn" title="最小化" aria-label="最小化">_</button>
+      <button class="wbtn" id="maxBtn" title="最大化" aria-label="最大化">▢</button>
+      <button class="wbtn close" id="closeBtn" title="閉じる（最小化します）" aria-label="閉じる">✕</button>
+    </div>
+    <div id="menubar" role="menubar">
+      <button data-menu="file">ファイル(F)</button>
+      <button data-menu="view">表示(V)</button>
+      <button data-menu="fav">お気に入り(A)</button>
+      <button data-menu="tools">ツール(T)</button>
+      <button data-menu="help">ヘルプ(H)</button>
+    </div>
+    <div id="toolbar">
+      <button class="tbtn" id="backBtn" title="戻る">◀ 戻る</button>
+      <button class="tbtn" id="fwdBtn" title="進む">▶</button>
+      <button class="tbtn" id="themeXp" aria-pressed="true" title="Windows XP 風">XP</button>
+      <button class="tbtn" id="themeVista" aria-pressed="false" title="Windows Vista 風">Vista</button>
+      <div id="addrwrap">
+        <label for="address">アドレス(D)</label>
+        <input id="address" value="https://aoi-avent.github.io/" spellcheck="false">
+        <button class="tbtn" id="goBtn">移動 →</button>
+      </div>
+      <input id="search" type="search" placeholder="検索（ / キー）" aria-label="リポジトリを検索">
+    </div>
+
+    <div id="explorer">
+      <aside id="sidebar">
+        <div class="panel">
+          <h3>フォルダ タスク</h3>
+          <div class="body" id="sideFilters"></div>
+        </div>
+        <div class="panel">
+          <h3>その他</h3>
+          <div class="body">
+            <a class="side-link" href="https://github.com/Aoi-Avent" target="_blank" rel="noopener"><span>GitHub プロフィール</span></a>
+            <a class="side-link" href="https://github.com/Aoi-Avent?tab=repositories" target="_blank" rel="noopener"><span>リポジトリ一覧</span></a>
+            <button class="side-link" id="sideRefresh"><span>最新の情報に更新</span></button>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>詳細</h3>
+          <div class="body" id="detail"><span class="muted">項目を選ぶと、ここに詳細が表示されます。</span></div>
+        </div>
+      </aside>
+
+      <div id="main">
+        <div id="mainhead">
+          <h1 id="mainTitle">公開中のページ</h1>
+          <span class="sub" id="mainSub">GitHub から読み込み中…</span>
+        </div>
+        <div id="filterbar">
+          <button class="chip" data-filter="pages" aria-pressed="true">Pages 公開中</button>
+          <button class="chip" data-filter="all" aria-pressed="false">すべて</button>
+          <button class="chip" data-filter="pins" aria-pressed="false">★ お気に入り</button>
+          <button class="chip" data-filter="recent" aria-pressed="false">最近開いた</button>
+          <button class="chip" id="viewToggle" aria-pressed="false" title="表示切替">一覧表示</button>
+          <select id="sort" aria-label="並び替え">
+            <option value="updated">更新が新しい順</option>
+            <option value="name">名前順</option>
+            <option value="stars">スター順</option>
+          </select>
+        </div>
+        <div id="cards"><div class="grid" id="grid"></div></div>
+      </div>
+    </div>
+
+    <div id="statusbar">
+      <span id="statusText">読み込み中…</span>
+      <span class="spacer"></span>
+      <span id="rateText"></span>
+      <button id="refreshBtn">↻ 更新</button>
+    </div>
+  </section>
+
+  <div id="startmenu" role="menu" aria-label="スタート メニュー">
+    <div id="sm-head">
+      <img id="smAvatar" alt="" src="https://github.com/Aoi-Avent.png?size=88">
+      <span>Aoi-Avent</span>
+    </div>
+    <div id="sm-body">
+      <div id="sm-left"></div>
+      <div id="sm-right">
+        <a class="sm-item" href="https://github.com/Aoi-Avent" target="_blank" rel="noopener">GitHub プロフィール</a>
+        <a class="sm-item" href="https://github.com/Aoi-Avent?tab=repositories" target="_blank" rel="noopener">すべてのリポジトリ</a>
+        <a class="sm-item" href="https://github.com/new" target="_blank" rel="noopener">新しいリポジトリ</a>
+        <div class="sm-sep"></div>
+        <button class="sm-item" id="smTheme">テーマ切替（XP / Vista）</button>
+        <button class="sm-item" id="smRefresh">最新の情報に更新</button>
+      </div>
+    </div>
+    <div id="sm-foot">
+      <button id="smClose">閉じる</button>
+    </div>
+  </div>
+
+  <div id="toast" role="status"></div>
+</div>
+
+<footer id="taskbar">
+  <button id="startbtn" aria-haspopup="true" aria-expanded="false">
+    <svg class="flag" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5C6 4 9 4.6 11 5.4v6.2C9 10.8 6 10.2 3 11.7z" fill="#f65314"/><path d="M12.6 5.8c2.4.9 5.2 1.1 8.4-.3v6.2c-3.2 1.4-6 1.2-8.4.3z" fill="#7fba00"/><path d="M3 13.3c3-1.5 6-.9 8-.1v6.2c-2-.8-5-1.4-8 .1z" fill="#00a1f1"/><path d="M12.6 13.6c2.4.9 5.2 1.1 8.4-.3v6.2c-3.2 1.4-6 1.2-8.4.3z" fill="#ffbb00"/></svg>
+    <span>スタート</span>
+  </button>
+  <button class="taskbtn active" id="taskWindow"><span class="glyph" id="taskIcon"></span><span>Aoi のスタートページ</span></button>
+  <a class="taskbtn" href="https://github.com/Aoi-Avent" target="_blank" rel="noopener" style="text-decoration:none"><span class="glyph" id="taskGhIcon"></span><span>GitHub</span></a>
+  <div id="tray"><div id="clock">--:--<small></small></div></div>
+</footer>
+<script>
+"use strict";
+const USER = "Aoi-Avent";
+const SELF_REPO = (USER + ".github.io").toLowerCase();
+const API = "https://api.github.com/users/" + USER + "/repos?per_page=100&type=owner&sort=pushed";
+const CACHE_KEY = "aoi-start-cache-v1";
+const CACHE_TTL = 5 * 60 * 1000;
+const $ = (s) => document.querySelector(s);
+
+/* API が使えないときの初期表示（実データ取得後に置き換わります） */
+const FALLBACK = [
+  ["yt-history-archive","YouTube視聴履歴JSONをブラウザ内で一望し、Gemini APIでワンタップ要約できる単一HTMLツール","HTML","2026-12-19",true],
+  ["jinsei-no-ashiato","","HTML","2026-11-27",true],
+  ["mochi-portal","","HTML","2026-11-27",false],
+  ["mochio-farming","もちお育成所","HTML","2026-11-27",false],
+  ["m.MIDI-Lab","","HTML","2026-11-24",false],
+  ["streamdeck-3ds-version","","","2026-11-23",false],
+  ["game-soft-manager","","HTML","2026-11-23",false],
+  ["sales-blocker","","","2026-11-23",false],
+  ["MIDI-Lab","","HTML","2026-11-23",false],
+  ["melotrace","","TypeScript","2026-11-04",false],
+  ["fontbook","","HTML","2026-10-29",false],
+  ["your-analyzer","","JavaScript","2026-10-20",false],
+  ["fluid-note","","HTML","2026-10-04",false],
+  ["chat-app","","TypeScript","2026-04-25",false]
+].map(([name,description,language,pushed_at,has_pages]) => ({
+  name, description, language: language || null, pushed_at, has_pages,
+  html_url: "https://github.com/" + USER + "/" + name,
+  homepage: "", stargazers_count: 0, forks_count: 0, open_issues_count: 0,
+  archived: false, fork: false, topics: []
+}));
+
+const LANG_COLORS = {HTML:"#e34c26",JavaScript:"#f1e05a",TypeScript:"#3178c6",CSS:"#563d7c",
+  Python:"#3572A5",C:"#555555","C++":"#f34b7d","C#":"#178600",Shell:"#89e051",Vue:"#41b883"};
+
+const GLYPH = {
+  globe: '<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="19" fill="#3c8bf0" stroke="#1c50c8" stroke-width="2"/><ellipse cx="24" cy="24" rx="9" ry="19" fill="none" stroke="#dbeafe" stroke-width="2"/><path d="M5.5 18h37M5.5 30h37" stroke="#dbeafe" stroke-width="2" fill="none"/><path d="M12 10c4 3 8 4 12 4s8-1 12-4" stroke="#a8d4f5" stroke-width="3" fill="none" stroke-linecap="round"/></svg>',
+  folder: '<svg viewBox="0 0 48 48"><path d="M4 12a3 3 0 0 1 3-3h11l4 5h19a3 3 0 0 1 3 3v3H4z" fill="#f7d774" stroke="#c9a227" stroke-width="1.5"/><path d="M4 19h40l-3.5 19a3 3 0 0 1-3 2.4h-27a3 3 0 0 1-3-2.4z" fill="#ffe9a8" stroke="#c9a227" stroke-width="1.5"/></svg>',
+  code: '<svg viewBox="0 0 48 48"><rect x="6" y="8" width="36" height="32" rx="4" fill="#2b3a55" stroke="#16233a" stroke-width="2"/><path d="M17 18l-7 6 7 6M31 18l7 6-7 6" stroke="#7ee787" stroke-width="3.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  home: '<svg viewBox="0 0 48 48"><path d="M6 23L24 7l18 16" fill="none" stroke="#c0392b" stroke-width="5" stroke-linecap="round"/><path d="M12 21v18h24V21" fill="#fdf3d8" stroke="#c9a227" stroke-width="2"/><rect x="20" y="28" width="8" height="11" fill="#8a5a2b"/></svg>',
+  gh: '<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="#24292f"/><path d="M24 11a13 13 0 0 0-4.1 25.3c.65.12.88-.28.88-.62v-2.2c-3.6.78-4.36-1.74-4.36-1.74-.59-1.5-1.44-1.9-1.44-1.9-1.18-.8.09-.79.09-.79 1.3.09 1.99 1.34 1.99 1.34 1.16 1.98 3.03 1.41 3.77 1.08.12-.84.45-1.41.82-1.74-2.88-.32-5.9-1.44-5.9-6.4 0-1.42.5-2.57 1.34-3.48-.14-.33-.58-1.65.12-3.44 0 0 1.09-.35 3.58 1.33a12.4 12.4 0 0 1 6.52 0c2.48-1.68 3.57-1.33 3.57-1.33.7 1.79.26 3.11.13 3.44.83.91 1.33 2.06 1.33 3.48 0 4.97-3.03 6.07-5.92 1.44.47.4.88 1.19.88 2.4v3.56c0 .34.23.75.89.62A13 13 0 0 0 24 11z" fill="#fff"/></svg>'
+};
+$("#titleIcon").innerHTML = GLYPH.home;
+$("#taskIcon").innerHTML = GLYPH.home;
+$("#taskGhIcon").innerHTML = GLYPH.gh;
+
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+
+let repos = FALLBACK.slice();
+let filter = "pages", query = "", sortBy = "updated", listView = false;
+let selected = null, fetchedAt = null, stale = true;
+let pins = new Set(store.get("aoi-start-pins", []));
+let recent = store.get("aoi-start-recent", []);
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function pagesUrl(r) {
+  if (r.name.toLowerCase() === SELF_REPO) return "https://" + USER.toLowerCase() + ".github.io/";
+  if (r.has_pages) return "https://" + USER.toLowerCase() + ".github.io/" + r.name + "/";
+  if (r.homepage && /^https?:\/\//.test(r.homepage)) return r.homepage;
+  return null;
+}
+function relTime(iso) {
+  if (!iso) return "";
+  const sec = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (sec < 3600) return Math.max(1, Math.floor(sec / 60)) + "分前";
+  if (sec < 86400) return Math.floor(sec / 3600) + "時間前";
+  if (sec < 86400 * 30) return Math.floor(sec / 86400) + "日前";
+  if (sec < 86400 * 365) return Math.floor(sec / 86400 / 30) + "か月前";
+  return Math.floor(sec / 86400 / 365) + "年前";
+}
+function fmtDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate();
+}
+function glyphFor(r) { return pagesUrl(r) ? GLYPH.globe : (r.language ? GLYPH.code : GLYPH.folder); }
+
+function visibleRepos() {
+  let list = repos.slice();
+  if (filter === "pages") list = list.filter((r) => pagesUrl(r));
+  if (filter === "pins") list = list.filter((r) => pins.has(r.name));
+  if (filter === "recent") {
+    const order = new Map(recent.map((n, i) => [n, i]));
+    list = list.filter((r) => order.has(r.name)).sort((a, b) => order.get(a.name) - order.get(b.name));
+  }
+  if (query) {
+    const q = query.toLowerCase();
+    list = list.filter((r) => (r.name + " " + (r.description || "") + " " + (r.language || "")).toLowerCase().includes(q));
+  }
+  if (filter !== "recent") {
+    if (sortBy === "name") list.sort((a, b) => a.name.localeCompare(b.name));
+    else if (sortBy === "stars") list.sort((a, b) => (b.stargazers_count || 0) - (a.stargazers_count || 0));
+    else list.sort((a, b) => new Date(b.pushed_at || b.updated_at) - new Date(a.pushed_at || a.updated_at));
+    list.sort((a, b) => (pins.has(b.name) ? 1 : 0) - (pins.has(a.name) ? 1 : 0));
+  }
+  return list;
+}
+
+function markRecent(name) {
+  recent = [name, ...recent.filter((n) => n !== name)].slice(0, 12);
+  store.set("aoi-start-recent", recent);
+}
+
+function render() {
+  const pages = repos.filter((r) => pagesUrl(r));
+  const titles = { pages: "公開中のページ", all: "すべてのリポジトリ", pins: "お気に入り", recent: "最近開いた項目" };
+  $("#mainTitle").textContent = titles[filter];
+  $("#mainSub").textContent = stale
+    ? "GitHub から読み込み中…（表示は前回の情報です）"
+    : "リポジトリ " + repos.length + " 件 / Pages 公開中 " + pages.length + " 件";
+  document.querySelectorAll(".chip[data-filter]").forEach((c) =>
+    c.setAttribute("aria-pressed", String(c.dataset.filter === filter)));
+
+  $("#sideFilters").innerHTML = [
+    ["pages", "公開中のページ", pages.length],
+    ["all", "すべてのリポジトリ", repos.length],
+    ["pins", "お気に入り", pins.size],
+    ["recent", "最近開いた項目", recent.length]
+  ].map(([f, label, n]) =>
+    `<button class="side-link ${filter === f ? "active" : ""}" data-side="${f}"><span>${label}</span><span class="count">${n}</span></button>`
+  ).join("");
+  document.querySelectorAll("[data-side]").forEach((b) =>
+    b.addEventListener("click", () => { filter = b.dataset.side; render(); }));
+
+  const list = visibleRepos();
+  const grid = $("#grid");
+  grid.className = listView ? "list" : "grid";
+  if (!list.length) {
+    grid.innerHTML = `<div class="empty">表示できる項目がありません。<br>${
+      filter === "pins" ? "カード右上の ☆ を押すと、ここに集まります。" :
+      filter === "recent" ? "ページやリポジトリを開くと、ここに残ります。" :
+      "検索語を変えてみてください。"}</div>`;
+  } else {
+    grid.innerHTML = list.map((r) => {
+      const url = pagesUrl(r);
+      const isSelf = r.name.toLowerCase() === SELF_REPO;
+      return `<article class="card ${selected === r.name ? "selected" : ""}" data-name="${esc(r.name)}" tabindex="0"
+          aria-label="${esc(r.name)}">
+        <button class="pin ${pins.has(r.name) ? "on" : ""}" data-pin="${esc(r.name)}"
+          title="${pins.has(r.name) ? "お気に入りから外す" : "お気に入りに追加"}">${pins.has(r.name) ? "★" : "☆"}</button>
+        <div class="top">
+          <span class="glyph">${glyphFor(r)}</span>
+          <div style="min-width:0;padding-right:22px">
+            <h2><a href="${esc(url || r.html_url)}" target="_blank" rel="noopener" data-open="${esc(r.name)}">${esc(r.name)}</a></h2>
+            <div class="meta">
+              ${isSelf ? '<span class="badge self">このページ</span>' : url ? '<span class="badge">Pages 公開中</span>' : '<span class="badge repo">リポジトリ</span>'}
+              ${r.archived ? '<span class="badge repo">アーカイブ済み</span>' : ""}
+            </div>
+          </div>
+        </div>
+        <p class="desc">${esc(r.description || "説明はまだありません。")}</p>
+        <div class="meta">
+          ${r.language ? `<span><span class="langdot" style="background:${LANG_COLORS[r.language] || "#999"}"></span>${esc(r.language)}</span>` : ""}
+          <span title="${fmtDate(r.pushed_at || r.updated_at)}">更新 ${relTime(r.pushed_at || r.updated_at)}</span>
+          ${r.stargazers_count ? `<span>★ ${r.stargazers_count}</span>` : ""}
+          ${r.forks_count ? `<span>⑂ ${r.forks_count}</span>` : ""}
+          ${r.open_issues_count ? `<span>Issue ${r.open_issues_count}</span>` : ""}
+        </div>
+        <div class="actions">
+          ${url ? `<a class="abtn primary" href="${esc(url)}" target="_blank" rel="noopener" data-open="${esc(r.name)}">ページを開く</a>` : ""}
+          <a class="abtn" href="${esc(r.html_url)}" target="_blank" rel="noopener" data-open="${esc(r.name)}">コード</a>
+          <button class="abtn" data-copy="${esc(url || r.html_url)}">URLコピー</button>
+        </div>
+      </article>`;
+    }).join("");
+  }
+
+  grid.querySelectorAll(".card").forEach((card) => {
+    const r = repos.find((x) => x.name === card.dataset.name);
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("a,button")) return;
+      select(r);
+    });
+    card.addEventListener("dblclick", (e) => {
+      if (e.target.closest("a,button")) return;
+      markRecent(r.name);
+      window.open(pagesUrl(r) || r.html_url, "_blank", "noopener");
+    });
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { markRecent(r.name); window.open(pagesUrl(r) || r.html_url, "_blank", "noopener"); }
+    });
+  });
+  grid.querySelectorAll("[data-pin]").forEach((b) => b.addEventListener("click", () => {
+    const n = b.dataset.pin;
+    pins.has(n) ? pins.delete(n) : pins.add(n);
+    store.set("aoi-start-pins", [...pins]);
+    render();
+  }));
+  grid.querySelectorAll("[data-open]").forEach((a) =>
+    a.addEventListener("click", () => markRecent(a.dataset.open)));
+  grid.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); toast("コピーしました", b.dataset.copy); }
+    catch { toast("コピーできませんでした", b.dataset.copy); }
+  }));
+
+  renderIcons(pages);
+  renderStartMenu(pages);
+  updateStatus();
+}
+
+function select(r) {
+  selected = r.name;
+  const url = pagesUrl(r);
+  $("#detail").innerHTML =
+    `<b>${esc(r.name)}</b><br>${esc(r.description || "説明はまだありません。")}<br>` +
+    `<span class="muted">言語:</span> ${esc(r.language || "—")}<br>` +
+    `<span class="muted">最終更新:</span> ${fmtDate(r.pushed_at || r.updated_at)}（${relTime(r.pushed_at || r.updated_at)}）<br>` +
+    (url ? `<span class="muted">ページ:</span> ${esc(url)}<br>` : "") +
+    `<span class="muted">リポジトリ:</span> ${esc(r.html_url)}`;
+  document.querySelectorAll(".card").forEach((c) =>
+    c.classList.toggle("selected", c.dataset.name === r.name));
+}
+
+function renderIcons(pages) {
+  const sorted = pages.slice().sort((a, b) =>
+    (pins.has(b.name) ? 1 : 0) - (pins.has(a.name) ? 1 : 0) ||
+    new Date(b.pushed_at || b.updated_at) - new Date(a.pushed_at || a.updated_at));
+  $("#icons").innerHTML = sorted.map((r) =>
+    `<button class="dicon" data-icon="${esc(r.name)}" title="${esc(r.name)} を開く">
+       <span class="glyph" style="display:block">${glyphFor(r)}</span>
+       <span class="label">${esc(r.name)}</span>
+     </button>`).join("");
+  document.querySelectorAll("[data-icon]").forEach((b) => b.addEventListener("click", () => {
+    const r = repos.find((x) => x.name === b.dataset.icon);
+    if (r) { markRecent(r.name); window.open(pagesUrl(r), "_blank", "noopener"); }
+  }));
+}
+
+function renderStartMenu(pages) {
+  const sorted = pages.slice().sort((a, b) =>
+    new Date(b.pushed_at || b.updated_at) - new Date(a.pushed_at || a.updated_at)).slice(0, 9);
+  $("#sm-left").innerHTML =
+    sorted.map((r) =>
+      `<a class="sm-item" href="${esc(pagesUrl(r))}" target="_blank" rel="noopener" data-open="${esc(r.name)}">
+         <span class="glyph">${glyphFor(r)}</span>
+         <span>${esc(r.name)}<small>${esc(r.description || "GitHub Pages")}</small></span>
+       </a>`).join("") +
+    `<div class="sm-sep"></div>
+     <button class="sm-item" id="smAll"><span class="glyph">${GLYPH.folder}</span><span>すべてのリポジトリ<small>${repos.length} 件を表示</small></span></button>`;
+  $("#sm-left").querySelectorAll("[data-open]").forEach((a) =>
+    a.addEventListener("click", () => { markRecent(a.dataset.open); toggleStart(false); }));
+  const all = $("#smAll");
+  if (all) all.addEventListener("click", () => { filter = "all"; toggleStart(false); showWindow(); render(); });
+}
+
+function updateStatus() {
+  $("#statusText").textContent = fetchedAt
+    ? "最終取得 " + new Date(fetchedAt).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) +
+      (stale ? "（前回の情報を表示中）" : " ・ GitHub と連携中")
+    : "GitHub から読み込み中…";
+}
+
+let toastTimer = null;
+function toast(title, body) {
+  const t = $("#toast");
+  t.innerHTML = "<b>" + esc(title) + "</b>" + esc(body);
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 4200);
+}
+
+/* ---------- GitHub 連携 ---------- */
+async function fetchRepos(force) {
+  const cached = store.get(CACHE_KEY, null);
+  if (!force && cached && Date.now() - cached.ts < CACHE_TTL) {
+    repos = cached.repos; fetchedAt = cached.ts; stale = false;
+    if (cached.rate != null) $("#rateText").textContent = "API 残り " + cached.rate + " 回/時";
+    render();
+    return;
+  }
+  if (cached) { repos = cached.repos; fetchedAt = cached.ts; stale = true; render(); }
+  const btn = $("#refreshBtn");
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin">↻</span> 更新中';
+  try {
+    const res = await fetch(API, { headers: { "Accept": "application/vnd.github+json" } });
+    const rate = res.headers.get("x-ratelimit-remaining");
+    if (rate != null) $("#rateText").textContent = "API 残り " + rate + " 回/時";
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    repos = data.filter((r) => !r.private);
+    fetchedAt = Date.now(); stale = false;
+    store.set(CACHE_KEY, { ts: fetchedAt, repos, rate });
+    render();
+    if (force) toast("更新しました", "リポジトリ " + repos.length + " 件 / Pages 公開中 " +
+      repos.filter((r) => pagesUrl(r)).length + " 件");
+  } catch (e) {
+    stale = true;
+    render();
+    toast("GitHub から取得できませんでした",
+      (cached ? "前回取得した情報を表示しています。" : "初期表示のままです。") +
+      " 時間をおいて「更新」を押してみてください。");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "↻ 更新";
+  }
+}
+
+/* ---------- テーマ ---------- */
+function setTheme(name) {
+  document.body.dataset.theme = name;
+  $("#themeXp").setAttribute("aria-pressed", String(name === "xp"));
+  $("#themeVista").setAttribute("aria-pressed", String(name === "vista"));
+  store.set("aoi-start-theme", name);
+}
+$("#themeXp").addEventListener("click", () => setTheme("xp"));
+$("#themeVista").addEventListener("click", () => setTheme("vista"));
+$("#smTheme").addEventListener("click", () =>
+  setTheme(document.body.dataset.theme === "xp" ? "vista" : "xp"));
+setTheme(store.get("aoi-start-theme", "xp") === "vista" ? "vista" : "xp");
+
+/* ---------- ウィンドウ操作 ---------- */
+const win = $("#window");
+function showWindow() {
+  win.classList.remove("minimized");
+  $("#taskWindow").classList.add("active");
+}
+function hideWindow() {
+  win.classList.add("minimized");
+  $("#taskWindow").classList.remove("active");
+}
+$("#minBtn").addEventListener("click", hideWindow);
+$("#closeBtn").addEventListener("click", () => {
+  hideWindow();
+  toast("最小化しました", "タスクバーの「Aoi のスタートページ」から戻れます。");
+});
+$("#maxBtn").addEventListener("click", () => win.classList.toggle("maximized"));
+$("#titlebar").addEventListener("dblclick", (e) => {
+  if (!e.target.closest(".wbtn")) win.classList.toggle("maximized");
+});
+$("#taskWindow").addEventListener("click", () =>
+  win.classList.contains("minimized") ? showWindow() : hideWindow());
+
+let drag = null;
+$("#titlebar").addEventListener("pointerdown", (e) => {
+  if (e.target.closest(".wbtn") || win.classList.contains("maximized")) return;
+  const rect = win.getBoundingClientRect();
+  drag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+  win.style.left = rect.left + "px";
+  win.style.top = rect.top + "px";
+  win.style.transform = "none";
+  e.currentTarget.setPointerCapture(e.pointerId);
+});
+$("#titlebar").addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  win.style.left = Math.min(Math.max(e.clientX - drag.dx, -win.offsetWidth + 140), innerWidth - 80) + "px";
+  win.style.top = Math.min(Math.max(e.clientY - drag.dy, 0), innerHeight - 90) + "px";
+});
+$("#titlebar").addEventListener("pointerup", () => { drag = null; });
+
+/* ---------- スタートメニュー ---------- */
+const sm = $("#startmenu"), startBtn = $("#startbtn");
+function toggleStart(open) {
+  const next = open ?? !sm.classList.contains("open");
+  sm.classList.toggle("open", next);
+  startBtn.setAttribute("aria-expanded", String(next));
+}
+startBtn.addEventListener("click", (e) => { e.stopPropagation(); toggleStart(); });
+document.addEventListener("click", (e) => {
+  if (!sm.contains(e.target)) toggleStart(false);
+});
+$("#smClose").addEventListener("click", () => toggleStart(false));
+$("#smRefresh").addEventListener("click", () => { toggleStart(false); fetchRepos(true); });
+
+/* ---------- その他の操作 ---------- */
+document.querySelectorAll(".chip[data-filter]").forEach((c) =>
+  c.addEventListener("click", () => { filter = c.dataset.filter; render(); }));
+$("#sort").addEventListener("change", (e) => { sortBy = e.target.value; render(); });
+$("#viewToggle").addEventListener("click", (e) => {
+  listView = !listView;
+  e.currentTarget.textContent = listView ? "アイコン表示" : "一覧表示";
+  e.currentTarget.setAttribute("aria-pressed", String(listView));
+  render();
+});
+$("#search").addEventListener("input", (e) => { query = e.target.value.trim(); render(); });
+$("#refreshBtn").addEventListener("click", () => fetchRepos(true));
+$("#sideRefresh").addEventListener("click", () => fetchRepos(true));
+$("#backBtn").addEventListener("click", () => history.back());
+$("#fwdBtn").addEventListener("click", () => history.forward());
+function goAddress() {
+  let v = $("#address").value.trim();
+  if (!v) return;
+  if (!/^https?:\/\//.test(v)) v = "https://" + v;
+  window.open(v, "_blank", "noopener");
+}
+$("#goBtn").addEventListener("click", goAddress);
+$("#address").addEventListener("keydown", (e) => { if (e.key === "Enter") goAddress(); });
+document.querySelectorAll("#menubar button").forEach((b) => b.addEventListener("click", () => {
+  const m = b.dataset.menu;
+  if (m === "view") setTheme(document.body.dataset.theme === "xp" ? "vista" : "xp");
+  else if (m === "fav") { filter = "pins"; render(); }
+  else if (m === "tools") fetchRepos(true);
+  else if (m === "help") toast("このページについて",
+    "GitHub の公開リポジトリを読み込んで、Pages 公開中のページとコードへの入口をまとめています。" +
+    "☆ でお気に入り、XP / Vista ボタンで見た目を切り替えられます。");
+  else toast("ファイル", "項目をダブルクリックすると開きます。");
+}));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+    e.preventDefault(); showWindow(); $("#search").focus();
+  }
+  if (e.key === "Escape") toggleStart(false);
+});
+
+/* ---------- 時計と自動更新 ---------- */
+function tickClock() {
+  const now = new Date();
+  $("#clock").innerHTML =
+    now.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) +
+    "<small>" + now.toLocaleDateString("ja-JP", { month: "numeric", day: "numeric", weekday: "short" }) + "</small>";
+}
+tickClock();
+setInterval(tickClock, 15000);
+setInterval(() => { if (!document.hidden) fetchRepos(false); }, 10 * 60 * 1000);
+
+render();
+fetchRepos(false);
+</script>
+</body>
+</html>
