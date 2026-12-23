@@ -17,6 +17,8 @@ v1.7.1では、実機で高速経路が全セクション使えず直列CIM（�
 
 v1.7.2では、高速経路が有効化直後に固まり、ウォッチドッグで60秒間全セクション直列CIMへ戻る問題を自己修復型に直しました。PerformanceCounterの解決・生成・`NextValue()` 読み取りはすべて専用の高速リーダースレッドで行い、コレクターは鮮度を確認して使うだけなので、カウンターが固まってもスナップショットは止まりません（その項目だけ直列CIMで代替し、方式は `mixed` になります）。セクションは memory → cpu → system → disk → network の順に1周期ずつ段階的に有効化され、読み取り直前には処理中セクション・フェーズ・カウンター名がブレッドクラムとして共有状態に記録されます。ブレッドクラムが一定時間（通常6秒、カテゴリ解決中は30秒）進まなければ、そのセクションだけを一時無効化（初回約3分、再発ごとに倍増して最大約30分、その後自動再試行）してリーダーを再起動し、他のセクションは高速取得を続けます。停止したセクション・カウンターはコンソールの `[fastpath]` ログ、`agent.lastFastHang`、`/api/health` の `fastBreadcrumb` / `fastDisabled` / `lastFastHang` / `fastReaderRestarts` で確認できます。起動直後の60秒直列強制も廃止し、正常起動時は数周期で `mixed` → `fast` へ移行します。
 
+v1.8.0では、収集の構造を「完全非同期」に作り替えました。コレクター（スナップショット組み立て）は同期クエリを一切行わず、共有状態にある各セクションの最新値を組み立ててJSON化するだけです。揮発性セクション（CPU・メモリ・ネットワーク・ディスク・システム）は高速リーダー（PerformanceCounter）とセクション専用のCIMワーカーが裏で更新し、CIM取得が数秒固まってもそのセクションの値が古くなるだけでスナップショットは止まりません。固まったワーカーは待たずに放棄して指数バックオフ（最大60秒）で再起動し、高速リーダーが例外で落ちた場合も理由をコンソールの `[fastpath]` ログと `/api/health` の `fastReaderLastError` に残して同じくバックオフ再起動します。各セクションの値の鮮度は `agent.fastPathDetail.<section>.ageMs` と出所 `source`（`performance-counter` / `cim`）で分かり、5秒以上更新されていないセクションは警告にも出ます。あわせて、ディスク使用量ツリーマップ・高速ファイル検索・ストレージ健康状態の推移記録と空き容量警告のAPIを追加しました（下記）。これらのキャッシュ・履歴はスクリプト横の `data` フォルダに保存されます（無ければ自動作成。書き込みはこのフォルダ内だけです）。
+
 ## 導入手順
 
 1. このフォルダ（`monitor-agent`）一式をPCの好きな場所に置きます（例：`ドキュメント\monitor-agent`）。日本語や空白を含むパスでも大丈夫です。
@@ -47,7 +49,7 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 ## セキュリティ
 
 - エージェントは **127.0.0.1（自分のPC内）だけ** で待ち受けます。外部ネットワークからは接続できません。ルーターのポート開放も不要です。
-- **読み取り専用**です。ファイルの書き込み・削除、設定変更、プロセスの終了などは一切しません。
+- **PC本体へは読み取り専用**です。設定変更、プロセスの終了、ユーザーファイルの書き込み・削除は一切しません。唯一の書き込みは、スクリプト横の `data` フォルダへの自前のキャッシュ・履歴（ツリーマップ結果、検索インデックス、健康状態履歴）と、Everything検索時の一時CSV（検索後すぐ削除）だけです。そのため、エージェントのフォルダは書き込み可能な場所に置いてください。
 - APIにアクセスできるのは、ブラウザのOriginが次のいずれかの場合だけです。それ以外のWebサイトからは403で拒否されます。
   - `https://aoi-avent.github.io`
   - `http://127.0.0.1`（任意のポート）
@@ -97,8 +99,34 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 
 - 収集は背景スレッドで既定約0.5秒ごと（`-IntervalMs` で変更可）に行われ、`/api/metrics` は最新スナップショットを即返します。1回の収集が目標周期を超えた場合は、待たずに次の収集へ進みます。
 - 起動直後、最初のスナップショットができる前は、`/api/metrics` は **503**（`{"error":"warming_up",...}`）を返します。`/api/health` はこの間も `ok` を返し、`snapshotReady` で準備状態が分かります。
-- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）、`agent.asyncRefreshMs` / `agent.asyncRefreshKey` は裏で最後に完了した重い項目の更新にかかった時間と項目名、`agent.asyncPendingCount` は更新待ち・更新中の項目数です（v1.5.0〜）。`agent.collectionMode` は揮発性カウンターの取得経路（全セクション高速経路なら `fast`、一部だけなら `mixed`、全て直列CIMなら `serial`、v1.7.0〜）を示し、`agent.fastPath` にセクション別（cpu / memory / network / disk）の経路（`performance-counter` / `cim`）が、`agent.fastPathDetail` にセクション別の解決カテゴリ名・解決方法（`name` / `shape`）・一致件数・失敗理由が入ります（v1.7.1〜）。`/api/health` にも `fastPath` と `fastPathDetail`（1行要約）、smartctlの試行結果 `smartDiagnostics` が入ります。v1.7.2からは `agent.fastBreadcrumb`（高速リーダーが処理中のセクション・フェーズ・カウンター）と `agent.lastFastHang`（最後に停止検知したセクション・カウンター・時刻）も入り、`/api/health` には `fastReaderRestarts`・`fastReaderHeartbeatAgeMs`・`fastBreadcrumb`・`fastDisabled`・`lastFastHang` が入ります。`/api/health` にも同じ非同期更新の状態が入ります。
+- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）、`agent.asyncRefreshMs` / `agent.asyncRefreshKey` は裏で最後に完了した重い項目の更新にかかった時間と項目名、`agent.asyncPendingCount` は更新待ち・更新中の項目数です（v1.5.0〜）。`agent.collectionMode` は揮発性カウンターの取得経路（全セクション高速経路なら `fast`、一部だけなら `mixed`、全てCIMなら `serial`、v1.7.0〜）を示し、`agent.fastPath` にセクション別（cpu / memory / network / disk）の経路（`performance-counter` / `cim`）が、`agent.fastPathDetail` にセクション別の解決カテゴリ名・解決方法（`name` / `shape`）・一致件数・失敗理由に加え、値の鮮度 `ageMs` と出所 `source` が入ります（v1.7.1〜、鮮度はv1.8.0〜）。v1.8.0からはコレクターが同期クエリを一切行わないため、`agent.collectionMs` は組み立て時間だけになり、`agent.collectionBreakdown` の各値は「そのセクションの最新値の取得にかかった時間」を表します（合計が `collectionMs` を超えることがあります）。トップレベル `alerts` に空き容量警告が入ります（v1.8.0〜）。`/api/health` には `fastReaderLastError`・`volatileAgeMs`・`cimStatus`・`search`・`diskMaps`・`history`・`nativeAvailable` も入ります。`/api/health` にも `fastPath` と `fastPathDetail`（1行要約）、smartctlの試行結果 `smartDiagnostics` が入ります。v1.7.2からは `agent.fastBreadcrumb`（高速リーダーが処理中のセクション・フェーズ・カウンター）と `agent.lastFastHang`（最後に停止検知したセクション・カウンター・時刻）も入り、`/api/health` には `fastReaderRestarts`・`fastReaderHeartbeatAgeMs`・`fastBreadcrumb`・`fastDisabled`・`lastFastHang` が入ります。`/api/health` にも同じ非同期更新の状態が入ります。
 - 背景収集でエラーが起きた場合は前回のスナップショットを返し続け、理由が `agent.warnings` の先頭に入ります。収集スレッド自体が死んだ場合は自動で再起動を試み、それでも開始できない場合は同期収集モード（応答は遅くなりますが表示は継続）に切り替わります。
+
+## 追加API（v1.8.0〜）
+
+いずれも127.0.0.1限定・Origin制限はメトリクスAPIと同じです。
+
+### ディスク使用量ツリーマップ `GET /api/diskmap?drive=D`
+
+- `drive` はドライブ文字1文字（必須、不正なら400）。`&scan=1` を付けると走査を開始します（走査中なら何もせず現在の状態を返します）。
+- 応答は `{drive, state, progress:{files, dirs, bytes, currentPath}, scannedAt, totalBytes, freeBytes, skippedDirs, error, tree}` です。`state` は `idle`（未走査）/ `scanning` / `ready` / `error` で、走査中は `tree` がnullになり `progress` で進捗が分かります。
+- `tree` は `{name, path, size, files, dirs, children}` の再帰構造で、`children` はサイズ降順です。`size` / `files` / `dirs` はそのフォルダ配下全体の合計（`dirs` は自分自身を含みません）。各フォルダで大きいファイル上位20件は葉ノードとして入り、親の0.05%未満かつ上位50件より後のノードと残りのファイルは `(その他)`（`path` はnull）に集約されます。全体のノード数上限は20000で、超えた分も `(その他)` に入ります。
+- 走査は低優先度の専用スレッドで行い、シンボリックリンク／ジャンクションは辿りません。アクセス拒否などで読めなかった件数は `skippedDirs` に数えます。
+- 結果は `data/diskmap-<ドライブ文字>.json` に保存され、次回起動時は走査なしで `state=ready`（`scannedAt` 付き）として即返ります。再走査したいときは `scan=1` を付けてください。
+
+### 高速ファイル検索 `GET /api/search?q=<文字列>&limit=200`
+
+- 応答は `{state, source, indexedAt, total, truncated, results:[{path, name, size, modified, isDir}]}` です。`limit` は既定200・上限1000、`total` は総ヒット数、`truncated` は `limit` で切り捨てたかどうかです。フォルダの `size` はnullです。
+- Everythingの `es.exe` が見つかれば（PATH、エージェント横、`Program Files\Everything`、`Program Files (x86)\Everything`、`%LOCALAPPDATA%\Programs\Everything` など）それで検索し `source` は `everything` になります。検索文字列はEverythingの検索構文そのままです。タイムアウトは約3秒で、失敗したら自前インデックスへ自動で切り替わります。日本語パスが文字化けしないよう、結果はUTF-8のCSV一時ファイル経由で受け取ります。
+- 自前インデックスは固定＋リムーバブルドライブ全体を走査してファイル名・パス・サイズ・更新日時をメモリに保持し、`data/search-index.json`（5万件超は `search-index.json.gz`）へ保存します。検索はパス全体への部分一致（大文字小文字無視）で、スペース区切りはANDです。初回はインデックスが無ければ自動で構築します。ただしEverythingが使える場合は、フォールバック用にディスクを走査し続けないよう自動構築はせず、`GET /api/search/reindex` で明示的に構築できます（Everything検索に失敗し、インデックスも無い場合は自動で構築を始めます）。
+- `GET /api/search/status` は `{state, source, indexedAt, count, progress, everythingAvailable, error}` を返します。`state` は `ready` / `indexing`（構築中）/ `unavailable` です。構築中でも古いインデックスやEverythingで検索できる場合は、検索APIは `ready` で結果を返します。
+- インデックス構築は低優先度スレッドで行い、ジャンクションは辿りません。100万件規模でも保持は型付き配列（パス・小文字パス・サイズ・更新日時・種別）で、検索はネイティブ補助（起動時に小さなC#をコンパイル）で高速に行います。コンパイルできない環境ではPowerShell実装に切り替わり、検索と保存が遅くなる場合があります（`/api/health` の `nativeAvailable` で確認できます）。
+
+### ストレージ履歴と空き容量警告 `GET /api/history?days=30`
+
+- エージェント起動時と1時間ごとに、各ディスクの `{t, letter, freeBytes, totalBytes, freePercent, temperatureC, wearPercent, health, powerOnHours}` を `data/history.jsonl` へ追記します（取れない項目はnull）。90日より古い記録は自動で切り捨てられます。
+- `GET /api/history?days=30`（上限90）は `{thresholds:{warnFreePercent:5, critFreePercent:2}, records:[...]}` を返します。
+- `/api/metrics` にはトップレベル `alerts` 配列が追加され、空き率5%未満で `level:"warn"`、2%未満で `level:"crit"` の `{drive, level, message}` が入ります（例：「E: の空き容量が 1.3%（24.9 GB）です」）。
 
 ## 収集間隔の変更（v1.3.0〜）
 
@@ -149,6 +177,10 @@ netsh http add urlacl url=http://127.0.0.1:17321/ user=$env:USERNAME
 - NVIDIAの場合は `nvidia-smi` が使えるか、コマンドプロンプトで `nvidia-smi` と打って確認してください。
 - NVIDIA＋内蔵GPU構成では、内蔵GPUの使用率は割り当てを誤る恐れがあるため意図的にnullにしています。
 
+### 「○○ の値が○秒前から更新されていません」という警告が出る
+
+v1.8.0からは、セクションの取得が固まってもスナップショット自体は止まらず、その項目だけ前回値のまま古くなります。警告はその状態を知らせるものです。`/api/health` の `volatileAgeMs`（セクション別の鮮度）、`cimStatus`（CIMワーカーの状態）、`fastBreadcrumb` / `fastReaderLastError`（高速リーダーの状態）で、どの経路が止まっているか確認できます。ワーカーは自動で放棄・再起動（指数バックオフ、最大60秒）されるため、通常は待てば回復します。
+
 ### 数値の更新が遅れる・間隔を詰めたい
 
 収集は背景スレッドで既定約0.5秒ごとに行われますが、1回の収集自体に時間がかかる環境では、スナップショットの更新間隔がその分だけ長くなります（API応答自体は即返ります）。鮮度は画面の更新時刻や `agent.snapshotAgeMs`、収集1回の所要時間は `agent.collectionMs` で確認できます。`collectionMs` が設定した周期（`agent.intervalMs`）を常に上回っている場合は、周期を短くしてもそれ以上は速くなりません。
@@ -181,3 +213,4 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 | `start-pc-monitor.bat` | ダブルクリックで起動 |
 | `install-autostart.ps1` | ログオン時自動起動の登録／解除 |
 | `README.md` | この説明 |
+| `data/` | キャッシュ・履歴（自動作成。ツリーマップ結果、検索インデックス、健康状態履歴） |

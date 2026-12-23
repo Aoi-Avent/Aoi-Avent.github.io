@@ -4,7 +4,9 @@
 .DESCRIPTION
   Serves PC metrics as JSON at http://127.0.0.1:17321/api/metrics
   for the start page at https://aoi-avent.github.io/
-  Binds to 127.0.0.1 only. Never writes to any drive.
+  Binds to 127.0.0.1 only. Read-only towards the PC itself; the
+  only writes are its own cache/history files under data\ next
+  to this script (disk map cache, search index, history log).
   Windows PowerShell 5.1 compatible.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\pc-monitor-agent.ps1
@@ -36,11 +38,26 @@ param(
     # generation matches SharedState.ActiveGeneration may publish;
     # a superseded (watchdog-abandoned) collector exits instead of
     # overwriting newer snapshots if it ever wakes up.
-    [int]$CollectorGeneration = 0
+    [int]$CollectorGeneration = 0,
+    # Internal: per-section CIM fallback worker (v1.8.0). One
+    # runspace per volatile section; a hung CIM query stalls only
+    # that section's freshness, never snapshot production.
+    [switch]$CimWorker,
+    [string]$CimSection = "",
+    [int]$CimGeneration = 0,
+    # Internal: disk usage treemap scan worker (v1.8.0).
+    [switch]$DiskMapWorker,
+    [string]$DiskMapDrive = "",
+    [int]$DiskMapGeneration = 0,
+    # Internal: file search index worker (v1.8.0).
+    [switch]$SearchIndexWorker,
+    [int]$SearchIndexGeneration = 0,
+    # Internal: storage history recorder (v1.8.0).
+    [switch]$HistoryWorker
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.7.2"
+$AgentVersion = "1.8.0"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -81,6 +98,30 @@ if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
         FastReaderRestarts = 0
         LastFastHang      = $null
         FastReaderGeneration = 0
+        FastReaderLastError = $null
+        # v1.8.0: latest value per volatile section, written by
+        # the fast reader or the per-section CIM workers. The
+        # collector ONLY reads this store (plus SWR cache), so no
+        # synchronous query can stall a snapshot.
+        Volatile          = [hashtable]::Synchronized(@{})
+        CimStatus         = [hashtable]::Synchronized(@{})
+        CimGeneration     = [hashtable]::Synchronized(@{})
+        DiskMaps          = [hashtable]::Synchronized(@{})
+        SearchState       = [hashtable]::Synchronized(@{
+            State = "unavailable"; Source = $null
+            IndexedAt = $null; Count = 0; Progress = $null
+            Index = $null; EverythingPath = $null
+            EverythingCheckedUtc = $null
+            ReindexRequested = $false; Error = $null
+            HeartbeatUtc = $null
+        })
+        SearchIndexGeneration = 0
+        DiskSummary       = $null
+        HistoryRecords    = @()
+        HistoryState      = [hashtable]::Synchronized(@{
+            LastRecordUtc = $null; Error = $null; Count = 0
+        })
+        NativeAvailable   = $null
     })
 }
 # Stale-while-revalidate refresh state, shared between the HTTP process,
@@ -126,7 +167,22 @@ foreach ($pair in @(
     @("FastReaderAvailable", $null),
     @("FastReaderHeartbeatUtc", $null),
     @("FastReaderRestarts", 0), @("LastFastHang", $null),
-    @("FastReaderGeneration", 0))) {
+    @("FastReaderGeneration", 0), @("FastReaderLastError", $null),
+    @("Volatile", [hashtable]::Synchronized(@{})),
+    @("CimStatus", [hashtable]::Synchronized(@{})),
+    @("CimGeneration", [hashtable]::Synchronized(@{})),
+    @("DiskMaps", [hashtable]::Synchronized(@{})),
+    @("SearchState", [hashtable]::Synchronized(@{
+        State = "unavailable"; Source = $null; IndexedAt = $null
+        Count = 0; Progress = $null; Index = $null
+        EverythingPath = $null; EverythingCheckedUtc = $null
+        ReindexRequested = $false; Error = $null
+        HeartbeatUtc = $null })),
+    @("SearchIndexGeneration", 0), @("DiskSummary", $null),
+    @("HistoryRecords", @()),
+    @("HistoryState", [hashtable]::Synchronized(@{
+        LastRecordUtc = $null; Error = $null; Count = 0 })),
+    @("NativeAvailable", $null))) {
     if (-not $script:SharedState.ContainsKey($pair[0])) {
         $script:SharedState[$pair[0]] = $pair[1]
     }
@@ -155,6 +211,248 @@ if ($env:NUMBER_OF_PROCESSORS) {
     }
 }
 $script:GatewayAddress = $null
+# True only in the synchronous fallback (no script path / workers
+# could not start at all), where the HTTP handler collects inline.
+# In normal operation the collector never runs a query itself.
+$script:SyncFallbackMode = $false
+# Own cache/history files live in data\ next to this script.
+$script:AgentDir = $null
+if ($PSCommandPath) {
+    $script:AgentDir = Split-Path -Parent $PSCommandPath
+}
+if (-not $script:AgentDir) { $script:AgentDir = (Get-Location).Path }
+$script:DataDir = Join-Path $script:AgentDir "data"
+function Get-DataDir {
+    if (-not (Test-Path -LiteralPath $script:DataDir)) {
+        [void](New-Item -ItemType Directory -Path $script:DataDir `
+            -Force -ErrorAction SilentlyContinue)
+    }
+    return $script:DataDir
+}
+# Small native helper (compiled once per process, shared by all
+# runspaces) for the search index: substring search over up to
+# ~1M paths and streaming JSON(.gz) save/load are too slow in
+# pure PowerShell loops. Everything degrades to PowerShell
+# fallbacks when compilation is unavailable.
+function Initialize-NativeHelper {
+    if ($null -ne $script:SharedState.NativeAvailable) {
+        return [bool]$script:SharedState.NativeAvailable
+    }
+    try {
+        if (-not ([System.Management.Automation.PSTypeName]`
+                "AoiMonitorNative").Type) {
+            Add-Type -Language CSharp -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+public static class AoiMonitorNative {
+    public static string[] ToLowerArray(string[] values) {
+        string[] result = new string[values.Length];
+        for (int i = 0; i < values.Length; i++) {
+            result[i] = values[i] == null ? "" :
+                values[i].ToLowerInvariant();
+        }
+        return result;
+    }
+    public static int[] SearchPaths(string[] pathsLower,
+            string[] terms, int limit, out int total) {
+        List<int> hits = new List<int>();
+        total = 0;
+        for (int i = 0; i < pathsLower.Length; i++) {
+            string p = pathsLower[i];
+            bool ok = true;
+            for (int t = 0; t < terms.Length; t++) {
+                if (p.IndexOf(terms[t],
+                        StringComparison.Ordinal) < 0) {
+                    ok = false; break;
+                }
+            }
+            if (ok) {
+                total++;
+                if (hits.Count < limit) hits.Add(i);
+            }
+        }
+        return hits.ToArray();
+    }
+    static void WriteJsonString(StreamWriter w, string s) {
+        w.Write('"');
+        foreach (char c in s) {
+            switch (c) {
+                case '"': w.Write("\\\""); break;
+                case '\\': w.Write("\\\\"); break;
+                case '\n': w.Write("\\n"); break;
+                case '\r': w.Write("\\r"); break;
+                case '\t': w.Write("\\t"); break;
+                default:
+                    if (c < 0x20) {
+                        w.Write("\\u");
+                        w.Write(((int)c).ToString("x4"));
+                    } else { w.Write(c); }
+                    break;
+            }
+        }
+        w.Write('"');
+    }
+    public static void SaveIndex(string path, bool gzip,
+            string indexedAt, string[] paths, long[] sizes,
+            long[] modifiedTicks, bool[] isDir) {
+        using (FileStream fs = new FileStream(path,
+                FileMode.Create, FileAccess.Write)) {
+            Stream stream = fs;
+            GZipStream gz = null;
+            if (gzip) {
+                gz = new GZipStream(fs, CompressionMode.Compress);
+                stream = gz;
+            }
+            using (StreamWriter w = new StreamWriter(stream,
+                    new UTF8Encoding(false))) {
+                w.Write("{\"indexedAt\":");
+                WriteJsonString(w, indexedAt);
+                w.Write(",\"count\":");
+                w.Write(paths.Length);
+                w.Write(",\"entries\":[");
+                for (int i = 0; i < paths.Length; i++) {
+                    if (i > 0) w.Write(',');
+                    w.Write('[');
+                    WriteJsonString(w, paths[i]);
+                    w.Write(',');
+                    w.Write(sizes[i]);
+                    w.Write(',');
+                    w.Write(modifiedTicks[i]);
+                    w.Write(',');
+                    w.Write(isDir[i] ? "true" : "false");
+                    w.Write(']');
+                }
+                w.Write("]}");
+            }
+            if (gz != null) gz.Dispose();
+        }
+    }
+    static string ReadJsonString(string text, ref int pos) {
+        StringBuilder sb = new StringBuilder();
+        pos++; // opening quote
+        while (pos < text.Length) {
+            char c = text[pos++];
+            if (c == '"') break;
+            if (c == '\\' && pos < text.Length) {
+                char e = text[pos++];
+                switch (e) {
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (pos + 4 <= text.Length) {
+                            sb.Append((char)Convert.ToInt32(
+                                text.Substring(pos, 4), 16));
+                            pos += 4;
+                        }
+                        break;
+                    default: sb.Append(e); break;
+                }
+            } else { sb.Append(c); }
+        }
+        return sb.ToString();
+    }
+    static long ReadJsonLong(string text, ref int pos) {
+        while (pos < text.Length &&
+                (text[pos] == ' ' || text[pos] == ',' ||
+                 text[pos] == '[')) pos++;
+        int start = pos;
+        if (pos < text.Length && text[pos] == '-') pos++;
+        while (pos < text.Length &&
+                char.IsDigit(text[pos])) pos++;
+        long value = 0;
+        long.TryParse(text.Substring(start, pos - start),
+            out value);
+        return value;
+    }
+    public static bool LoadIndex(string path, bool gzip,
+            out string indexedAt, out string[] paths,
+            out long[] sizes, out long[] modifiedTicks,
+            out bool[] isDir) {
+        indexedAt = null; paths = null; sizes = null;
+        modifiedTicks = null; isDir = null;
+        string text;
+        using (FileStream fs = new FileStream(path,
+                FileMode.Open, FileAccess.Read)) {
+            Stream stream = fs;
+            GZipStream gz = null;
+            if (gzip) {
+                gz = new GZipStream(fs,
+                    CompressionMode.Decompress);
+                stream = gz;
+            }
+            using (StreamReader r = new StreamReader(stream,
+                    Encoding.UTF8)) {
+                text = r.ReadToEnd();
+            }
+            if (gz != null) gz.Dispose();
+        }
+        int pos = text.IndexOf("\"indexedAt\"",
+            StringComparison.Ordinal);
+        if (pos >= 0) {
+            pos = text.IndexOf(':', pos) + 1;
+            while (pos < text.Length && text[pos] == ' ') pos++;
+            if (pos < text.Length && text[pos] == '"') {
+                indexedAt = ReadJsonString(text, ref pos);
+            }
+        }
+        pos = text.IndexOf("\"entries\"",
+            StringComparison.Ordinal);
+        if (pos < 0) return false;
+        pos = text.IndexOf('[', pos);
+        if (pos < 0) return false;
+        pos++;
+        List<string> pathList = new List<string>();
+        List<long> sizeList = new List<long>();
+        List<long> tickList = new List<long>();
+        List<bool> dirList = new List<bool>();
+        while (pos < text.Length) {
+            while (pos < text.Length &&
+                    (text[pos] == ' ' || text[pos] == ',' ||
+                     text[pos] == '\n' || text[pos] == '\r' ||
+                     text[pos] == '\t')) pos++;
+            if (pos >= text.Length || text[pos] == ']') break;
+            if (text[pos] != '[') return false;
+            pos++;
+            while (pos < text.Length && text[pos] == ' ') pos++;
+            if (pos >= text.Length || text[pos] != '"') {
+                return false;
+            }
+            pathList.Add(ReadJsonString(text, ref pos));
+            sizeList.Add(ReadJsonLong(text, ref pos));
+            tickList.Add(ReadJsonLong(text, ref pos));
+            while (pos < text.Length &&
+                    (text[pos] == ' ' || text[pos] == ',')) pos++;
+            bool dir = false;
+            if (pos + 4 <= text.Length &&
+                    text.Substring(pos, 4) == "true") {
+                dir = true; pos += 4;
+            } else if (pos + 5 <= text.Length &&
+                    text.Substring(pos, 5) == "false") {
+                pos += 5;
+            }
+            dirList.Add(dir);
+            while (pos < text.Length && text[pos] != ']') pos++;
+            if (pos < text.Length) pos++;
+        }
+        paths = pathList.ToArray();
+        sizes = sizeList.ToArray();
+        modifiedTicks = tickList.ToArray();
+        isDir = dirList.ToArray();
+        return true;
+    }
+}
+"@
+        }
+        $script:SharedState.NativeAvailable = $true
+    } catch {
+        $script:SharedState.NativeAvailable = $false
+    }
+    return [bool]$script:SharedState.NativeAvailable
+}
 
 # ---------------------------------------------------------------- helpers
 
@@ -226,6 +524,7 @@ function Request-AsyncRefresh {
                 [DateTime]$state.Pending[$Key]).TotalSeconds
             if ($ageSec -lt 90) { return }
         }
+        if ($state.Queue.Count -gt 200) { return }
         $state.Pending[$Key] = [DateTime]::UtcNow
         $state.Queue.Enqueue(@{
             Key              = $Key
@@ -269,8 +568,13 @@ function Get-CachedValue {
         [string]$AlternateMode,
         [double]$AlternateSeconds = 0
     )
+    # v1.8.0: the collector never runs a producer inline, even
+    # when the refresh workers are momentarily unavailable; the
+    # job is queued and the last value (or default) is served.
+    # Inline execution remains only inside refresh workers
+    # (nested producer calls) and in synchronous fallback mode.
     if ($Async -and $ProducerName -and -not $script:InRefresher -and
-        $script:RefreshState -and $script:RefreshState.Available) {
+        -not $script:SyncFallbackMode -and $script:RefreshState) {
         $entry = $null
         if ($script:RefreshState.Cache.ContainsKey($Key)) {
             $entry = $script:RefreshState.Cache[$Key]
@@ -521,6 +825,8 @@ $script:FastPathMap = [ordered]@{
     cpu = "cim"; memory = "cim"; network = "cim"; disk = "cim"
 }
 $script:LastCollectionMode = "serial"
+$script:VolatileAgeMs = @{}
+$script:VolatileSource = @{}
 # Last good instances per volatile section, so a failed cycle shows
 # the previous values instead of blanks.
 $script:LastVolatile = @{}
@@ -539,7 +845,9 @@ function Get-VolatileJobDefinitions {
         @{ Key = "diskFormatted"; ClassName = "Win32_PerfFormattedData_PerfDisk_PhysicalDisk"
            Property = @("Name","PercentDiskTime","DiskReadBytesPersec","DiskWriteBytesPersec","DiskReadsPersec","DiskWritesPersec","CurrentDiskQueueLength","AvgDiskBytesPerTransfer","AvgDiskReadQueueLength","AvgDiskWriteQueueLength","SplitIOPerSec","PercentIdleTime") },
         @{ Key = "diskRaw"; ClassName = "Win32_PerfRawData_PerfDisk_PhysicalDisk"
-           Property = @("Name","Frequency_PerfTime","AvgDisksecPerRead","AvgDisksecPerRead_Base","AvgDisksecPerWrite","AvgDisksecPerWrite_Base") }
+           Property = @("Name","Frequency_PerfTime","AvgDisksecPerRead","AvgDisksecPerRead_Base","AvgDisksecPerWrite","AvgDisksecPerWrite_Base") },
+        @{ Key = "system"; ClassName = "Win32_PerfFormattedData_PerfOS_System"
+           Property = @("ProcessorQueueLength","Processes","Threads","ContextSwitchesPersec","SystemCallsPersec") }
     )
 }
 
@@ -1416,114 +1724,175 @@ function Invoke-VolatileFetchInline {
 }
 
 
+function Publish-VolatileRows {
+    # Publish one section's rows into the shared volatile store
+    # (v1.8.0). Called by the fast reader (performance-counter)
+    # and by the per-section CIM workers (cim). The collector
+    # only ever reads this store.
+    param(
+        [string]$Section,
+        $Rows,
+        [long]$DurationMs,
+        [string]$Source
+    )
+    $entry = @{
+        Rows       = @($Rows)
+        ReadUtc    = [DateTime]::UtcNow
+        DurationMs = $DurationMs
+        Source     = $Source
+    }
+    if ($Section -eq "disk") {
+        $script:SharedState.Volatile["diskFormatted"] = $entry
+        if ($Source -eq "performance-counter") {
+            # Latency rides on the formatted rows; no raw rows.
+            $script:SharedState.Volatile["diskRaw"] = @{
+                Rows = @(); ReadUtc = [DateTime]::UtcNow
+                DurationMs = 0; Source = $Source
+            }
+        }
+    } else {
+        $script:SharedState.Volatile[$Section] = $entry
+    }
+}
+
 function Invoke-VolatileFetch {
-    # Collector side (v1.7.2): pick up rows the dedicated fast
-    # reader runspace published into shared state. Resolution,
-    # counter creation and every NextValue run in that runspace,
-    # never here, so a blocking counter cannot stall snapshot
-    # production: a stale/missing/error section simply carries
-    # Error and Get-VolatileInstances retries just that section
-    # via serial CIM in the same cycle (mixed mode). Only when
-    # the reader could not start at all do we read inline.
-    if ($script:SharedState.FastReaderAvailable -eq $false) {
+    # Collector side (v1.8.0): assemble the volatile sections
+    # purely from the shared store. NO synchronous query of any
+    # kind runs here -- not CIM, not PerformanceCounter, not an
+    # external process -- so snapshot production cannot stall on
+    # a hung counter or WMI provider. Sections are kept fresh by
+    # the fast reader and, where that cannot run, by dedicated
+    # per-section CIM workers; a hung worker only makes its own
+    # section's value older, which is surfaced via ageMs and a
+    # warning. Synchronous inline collection remains only in
+    # the no-workers fallback mode.
+    if ($script:SyncFallbackMode) {
         return Invoke-VolatileFetchInline
     }
     $results = @{}
     $fastCount = 0
-    $freshLimitMs = [Math]::Max(2000, $script:IntervalMs * 4)
+    $script:VolatileAgeMs = @{}
+    $script:VolatileSource = @{}
     $disabledParts = New-Object System.Collections.ArrayList
     $stuckParts = New-Object System.Collections.ArrayList
     $detailObject = $script:SharedState.FastDetailObject
+    $staleLimitMs = [Math]::Max(5000, $script:IntervalMs * 10)
+    $uptimeSec = ((Get-Date) - $script:StartedAtDate).TotalSeconds
     foreach ($section in @("cpu", "memory", "network", "disk")) {
+        $storeKey = $section
+        if ($section -eq "disk") { $storeKey = "diskFormatted" }
         $entry = $null
         try {
-            if ($script:SharedState.FastRows -and
-                $script:SharedState.FastRows.ContainsKey($section)) {
-                $entry = $script:SharedState.FastRows[$section]
+            if ($script:SharedState.Volatile.ContainsKey($storeKey)) {
+                $entry = $script:SharedState.Volatile[$storeKey]
             }
         } catch { }
-        $disabled = Get-FastDisabledEntry -Section $section
         $ageMs = $null
         if ($entry -and $entry.ReadUtc) {
-            $ageMs = ([DateTime]::UtcNow -
-                [DateTime]$entry.ReadUtc).TotalMilliseconds
+            $ageMs = [long][Math]::Max(0, ([DateTime]::UtcNow -
+                [DateTime]$entry.ReadUtc).TotalMilliseconds)
         }
-        $usable = ($entry -and -not $entry.Error -and
-            $null -ne $ageMs -and $ageMs -le $freshLimitMs -and
-            -not $disabled)
-        if ($usable) {
-            $rows = @($entry.Rows)
-            $durationMs = [long]$entry.DurationMs
+        $script:VolatileAgeMs[$section] = $ageMs
+        $source = $null
+        if ($entry -and $entry.Source) { $source = [string]$entry.Source }
+        $script:VolatileSource[$section] = $source
+        if ($source) { $script:FastPathMap[$section] = $source }
+        if ($source -eq "performance-counter") { $fastCount++ }
+        if ($entry) {
+            $results[$storeKey] = @{
+                Instances  = @($entry.Rows)
+                DurationMs = [long]$entry.DurationMs
+                Error      = $null
+                Timeout    = $false
+                AgeMs      = $ageMs
+                Source     = $source
+            }
             if ($section -eq "disk") {
-                $results["diskFormatted"] = @{
-                    Instances = $rows; DurationMs = $durationMs
-                    Error = $null; Timeout = $false
-                }
-                $results["diskRaw"] = @{
-                    Instances = @(); DurationMs = 0
-                    Error = $null; Timeout = $false
-                }
-            } else {
-                $results[$section] = @{
-                    Instances = $rows; DurationMs = $durationMs
-                    Error = $null; Timeout = $false
+                $rawEntry = $null
+                try {
+                    if ($script:SharedState.Volatile.ContainsKey("diskRaw")) {
+                        $rawEntry = $script:SharedState.Volatile["diskRaw"]
+                    }
+                } catch { }
+                if ($rawEntry) {
+                    $results["diskRaw"] = @{
+                        Instances  = @($rawEntry.Rows)
+                        DurationMs = [long]$rawEntry.DurationMs
+                        Error      = $null
+                        Timeout    = $false
+                        AgeMs      = $ageMs
+                        Source     = $source
+                    }
+                } else {
+                    $results["diskRaw"] = @{
+                        Instances = @(); DurationMs = 0
+                        Error = $null; Timeout = $false
+                        AgeMs = $ageMs; Source = $source
+                    }
                 }
             }
-            $script:FastPathMap[$section] = "performance-counter"
-            $fastCount++
-            continue
+            if ($null -ne $ageMs -and $ageMs -gt $staleLimitMs) {
+                Add-AgentWarning (("{0} の値が{1}秒前から" +
+                    "更新されていません。") -f $section,
+                    [Math]::Round($ageMs / 1000))
+            }
+        } else {
+            $results[$storeKey] = @{
+                Instances = @(); DurationMs = 0
+                Error = "揮発性カウンターの準備中です"
+                Timeout = $false; AgeMs = $null; Source = $null
+            }
+            if ($section -eq "disk") {
+                $results["diskRaw"] = @{
+                    Instances = @(); DurationMs = 0
+                    Error = "揮発性カウンターの準備中です"
+                    Timeout = $false; AgeMs = $null; Source = $null
+                }
+            }
+            if ($uptimeSec -gt 20) {
+                Add-AgentWarning ("{0} の値をまだ取得できて" +
+                    "いません。" -f $section)
+            }
         }
-        $message = "高速経路の準備中です"
+        # Fast-path health warnings (disabled / unresolved),
+        # independent of which source produced the value.
+        $disabled = Get-FastDisabledEntry -Section $section
         if ($disabled) {
             $remainMin = [Math]::Max(1, [Math]::Ceiling(
                 ([DateTime]$disabled.UntilUtc -
                     [DateTime]::UtcNow).TotalMinutes))
-            $message = ("高速経路は停止検知のため一時無効化中です" +
-                "（約{0}分後に再試行）" -f $remainMin)
             [void]$disabledParts.Add(
                 ("{0}（約{1}分後に再試行）" -f $section, $remainMin))
-        } elseif ($entry -and $entry.Error) {
-            $message = [string]$entry.Error
-            if ([int]$entry.ErrorStreak -ge 2) {
+        } elseif ($source -ne "performance-counter") {
+            $fastEntry = $null
+            try {
+                if ($script:SharedState.FastRows.ContainsKey($section)) {
+                    $fastEntry = $script:SharedState.FastRows[$section]
+                }
+            } catch { }
+            if ($fastEntry -and $fastEntry.Error -and
+                [int]$fastEntry.ErrorStreak -ge 2) {
                 $reason = $null
                 if ($detailObject -and $detailObject.Contains($section)) {
                     $reason = $detailObject[$section].reason
                 }
-                if (-not $reason) { $reason = $message }
+                if (-not $reason) { $reason = [string]$fastEntry.Error }
                 $shortReason = ($reason -split " 試行:")[0]
                 [void]$stuckParts.Add(
                     ("{0}: {1}" -f $section, $shortReason))
             }
         }
-        if ($section -eq "disk") {
-            $results["diskFormatted"] = @{
-                Instances = @(); DurationMs = 0
-                Error = $message; Timeout = $false
-            }
-            $results["diskRaw"] = @{
-                Instances = @(); DurationMs = 0
-                Error = $message; Timeout = $false
-            }
-        } else {
-            $results[$section] = @{
-                Instances = @(); DurationMs = 0
-                Error = $message; Timeout = $false
-            }
-        }
-        $script:FastPathMap[$section] = "cim"
     }
-    # System counters published by the reader ride along.
+    # System counters from the shared store.
     try {
         $systemEntry = $null
-        if ($script:SharedState.FastRows -and
-            $script:SharedState.FastRows.ContainsKey("system")) {
-            $systemEntry = $script:SharedState.FastRows["system"]
+        if ($script:SharedState.Volatile.ContainsKey("system")) {
+            $systemEntry = $script:SharedState.Volatile["system"]
         }
-        if ($systemEntry -and -not $systemEntry.Error -and
-            $systemEntry.ReadUtc -and
+        if ($systemEntry -and $systemEntry.ReadUtc -and
             ([DateTime]::UtcNow -
                 [DateTime]$systemEntry.ReadUtc).TotalMilliseconds -le
-                $freshLimitMs) {
+                [Math]::Max(3000, $script:IntervalMs * 6)) {
             $systemRows = @($systemEntry.Rows)
             if ($systemRows.Count -gt 0) {
                 $systemRow = $systemRows[0]
@@ -1534,18 +1903,18 @@ function Invoke-VolatileFetch {
                     ContextSwitches = Get-RoundedOrNull (ConvertTo-DoubleOrNull $systemRow.ContextSwitchesPersec) 0
                     SystemCalls = Get-RoundedOrNull (ConvertTo-DoubleOrNull $systemRow.SystemCallsPersec) 0
                 }
-                $script:FastSystemUtc = [DateTime]::UtcNow
+                $script:FastSystemUtc = [DateTime]$systemEntry.ReadUtc
             }
         }
     } catch { }
     if ($disabledParts.Count -gt 0) {
         Add-AgentWarning (("高速取得の一部を一時停止中です（{0}）。" +
-            "その項目は直列CIM取得で代替中です。") -f
+            "その項目はCIM取得で代替中です。") -f
             (@($disabledParts.ToArray()) -join "、"))
     }
     if ($stuckParts.Count -gt 0) {
         Add-AgentWarning (("高速取得を使えません（{0}）。" +
-            "直列CIM取得で代替中です。") -f
+            "CIM取得で代替中です。") -f
             (@($stuckParts.ToArray()) -join "、"))
     }
     if ($fastCount -eq 4) {
@@ -1561,7 +1930,7 @@ function Invoke-VolatileFetch {
         "memory=" + $script:FastPathMap.memory,
         "network=" + $script:FastPathMap.network,
         "disk=" + $script:FastPathMap.disk) -join ",")
-    $script:SharedState.PoolState = "fast-reader"
+    $script:SharedState.PoolState = "async-sections"
     return $results
 }
 
@@ -1592,6 +1961,7 @@ function Invoke-FastReaderLoop {
         $enabled[$section] = $false
         $successCycles[$section] = 0
     }
+    try {
     while (-not $script:SharedState.Stop -and
            [int]$script:SharedState.FastReaderGeneration -eq
                $FastReaderGeneration) {
@@ -1638,6 +2008,9 @@ function Invoke-FastReaderLoop {
                     Error      = $null
                     ErrorStreak = 0
                 }
+                Publish-VolatileRows -Section $section -Rows $rows `
+                    -DurationMs ([long]$watch.ElapsedMilliseconds) `
+                    -Source "performance-counter"
                 $successCycles[$section] =
                     [int]$successCycles[$section] + 1
                 # A section that runs cleanly for ~60s after a
@@ -1696,6 +2069,27 @@ function Invoke-FastReaderLoop {
             $slept += $slice
         }
     }
+    } catch {
+        # v1.8.0: never die silently. The watchdog restarts the
+        # reader with exponential backoff; the reason stays in
+        # the console log and /api/health fastReaderLastError.
+        if ([int]$script:SharedState.FastReaderGeneration -eq
+                $FastReaderGeneration -and
+            -not $script:SharedState.Stop) {
+            $message = $_.Exception.Message
+            try {
+                $script:SharedState.FastReaderLastError = [ordered]@{
+                    message = $message
+                    atUtc   = [DateTime]::UtcNow.ToString("o")
+                }
+            } catch { }
+            try {
+                Write-Host ("[fastpath] 高速リーダーが例外で" +
+                    "停止しました: {0}" -f $message) `
+                    -ForegroundColor Yellow
+            } catch { }
+        }
+    }
 }
 
 function Get-VolatileInstances {
@@ -1721,6 +2115,19 @@ function Get-VolatileInstances {
             }
             throw $entry.Error
         }
+    }
+    if (-not $script:SyncFallbackMode) {
+        # v1.8.0: the collector never queries CIM itself. The
+        # per-section CIM workers keep the store fresh; until
+        # they do, show the previous value or nothing.
+        if ($script:LastVolatile.ContainsKey($Key)) {
+            return @($script:LastVolatile[$Key])
+        }
+        if ($Prefetched -and $Prefetched.ContainsKey($Key) -and
+            $Prefetched[$Key].Error) {
+            throw $Prefetched[$Key].Error
+        }
+        throw "揮発性カウンターの準備中です: $Key"
     }
     $definition = Get-VolatileJobDefinitions |
         Where-Object { $_.Key -eq $Key } | Select-Object -First 1
@@ -4358,6 +4765,34 @@ function Get-MetricsJson {
     $breakdown.diskMs = [long]$sectionWatch.ElapsedMilliseconds +
         [long]$jobMs["diskFormatted"] + [long]$jobMs["diskRaw"]
     $sectionWatch.Restart()
+    $alerts = @(Get-DiskAlerts -Disks $disks)
+    # Publish the disk summary for the history recorder (pure
+    # memory hand-off; file IO happens in its own runspace).
+    try {
+        $summary = New-Object System.Collections.ArrayList
+        foreach ($disk in $disks) {
+            $freePercent = $null
+            if ($null -ne $disk.sizeBytes -and
+                $null -ne $disk.freeBytes -and
+                [long]$disk.sizeBytes -gt 0) {
+                $freePercent = [Math]::Round(
+                    [double]$disk.freeBytes /
+                    [double]$disk.sizeBytes * 100.0, 2)
+            }
+            [void]$summary.Add(@{
+                letter       = $(if (@($disk.letters).Count -gt 0) {
+                    [string]$disk.letters[0] } else { $null })
+                freeBytes    = $disk.freeBytes
+                totalBytes   = $disk.sizeBytes
+                freePercent  = $freePercent
+                temperatureC = $disk.temperatureC
+                wearPercent  = $disk.wearPercent
+                health       = $disk.health
+                powerOnHours = $disk.powerOnHours
+            })
+        }
+        $script:SharedState.DiskSummary = @($summary.ToArray())
+    } catch { }
     $processResult = Get-ProcessMetrics
     $breakdown.processMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $processes = @()
@@ -4390,6 +4825,49 @@ function Get-MetricsJson {
         $breakdown.sensorsMs
     $breakdown.otherMs = [long][Math]::Max(0,
         $stopwatch.ElapsedMilliseconds - $sectionTotal)
+
+    # fastPathDetail with per-section value freshness (ageMs)
+    # and producing source (v1.8.0).
+    $fastPathDetailMerged = [ordered]@{}
+    $detailSource = $script:SharedState.FastDetailObject
+    if (-not $detailSource) { $detailSource = $script:FastPathDetail }
+    foreach ($section in @("cpu", "memory", "network", "disk",
+            "system")) {
+        $entry = [ordered]@{
+            status = $null; category = $null; method = $null
+            matched = $null; missing = @(); reason = $null
+        }
+        if ($detailSource -and $detailSource.Contains($section)) {
+            $original = $detailSource[$section]
+            foreach ($key in @($original.Keys)) {
+                $entry[$key] = $original[$key]
+            }
+        }
+        if ($section -eq "system") {
+            $systemAgeMs = $null
+            try {
+                if ($script:SharedState.Volatile.ContainsKey("system")) {
+                    $systemEntry =
+                        $script:SharedState.Volatile["system"]
+                    if ($systemEntry.ReadUtc) {
+                        $systemAgeMs = [long][Math]::Max(0,
+                            ([DateTime]::UtcNow -
+                                [DateTime]$systemEntry.ReadUtc
+                            ).TotalMilliseconds)
+                    }
+                    $entry["source"] = $systemEntry.Source
+                }
+            } catch { }
+            $entry["ageMs"] = $systemAgeMs
+        } else {
+            $entry["ageMs"] = $script:VolatileAgeMs[$section]
+            $entry["source"] = $script:VolatileSource[$section]
+        }
+        if (-not $entry.status -and $entry.source) {
+            $entry.status = $entry.source
+        }
+        $fastPathDetailMerged[$section] = $entry
+    }
 
     $metrics = [ordered]@{
         schema    = 1
@@ -4463,6 +4941,7 @@ function Get-MetricsJson {
             bootMode     = $systemDetails.BootMode
         }
         sensors   = $sensors
+        alerts    = @($alerts)
         agent     = [ordered]@{
             version      = $AgentVersion
             port         = $Port
@@ -4472,9 +4951,7 @@ function Get-MetricsJson {
             collectionBreakdown = $breakdown
             collectionMode = $collectionMode
             fastPath     = $script:FastPathMap
-            fastPathDetail = $(if ($script:SharedState.FastDetailObject) {
-                $script:SharedState.FastDetailObject
-            } else { $script:FastPathDetail })
+            fastPathDetail = $fastPathDetailMerged
             fastBreadcrumb = $(if ($script:SharedState.FastBreadcrumb) {
                 [ordered]@{
                     section = $script:SharedState.FastBreadcrumb.Section
@@ -4620,7 +5097,13 @@ function Invoke-CollectorLoop {
                            $myGeneration) {
                     $missing = @($warmupKeys | Where-Object {
                         -not $script:RefreshState.Cache.ContainsKey($_) })
-                    if ($missing.Count -eq 0) { break }
+                    $volatileMissing = @(
+                        @("cpu", "memory", "network",
+                            "diskFormatted") | Where-Object {
+                            -not $script:SharedState.Volatile.`
+                                ContainsKey($_) })
+                    if ($missing.Count -eq 0 -and
+                        $volatileMissing.Count -eq 0) { break }
                     Start-Sleep -Milliseconds 100
                 }
                 if ([int]$script:SharedState.ActiveGeneration -eq
@@ -4665,6 +5148,1409 @@ function Invoke-CollectorLoop {
             $slept += $slice
         }
     }
+}
+
+# ------------------------------------------------- CIM section workers
+# v1.8.0: one dedicated runspace per volatile section (+ system)
+# runs the CIM fallback queries. The collector never queries
+# anything itself; it assembles snapshots from the shared
+# volatile store. A CIM query that hangs (observed on the
+# reference PC: mixed -> 7-11s stall -> serial) therefore only
+# makes its own section older. The watchdog abandons (BeginStop,
+# never synchronous Stop/Close) and restarts a worker whose
+# in-flight query exceeds the limit, with exponential backoff;
+# the generation guard stops an abandoned worker from publishing
+# stale rows if it ever wakes up.
+
+function Set-CimStatus {
+    param(
+        [string]$Section,
+        $InFlightSinceUtc,
+        $LastFetchUtc,
+        [string]$ErrorMessage,
+        [int]$ErrorStreak
+    )
+    try {
+        $script:SharedState.CimStatus[$Section] = @{
+            HeartbeatUtc     = [DateTime]::UtcNow
+            InFlightSinceUtc = $InFlightSinceUtc
+            LastFetchUtc     = $LastFetchUtc
+            Error            = $ErrorMessage
+            ErrorStreak      = $ErrorStreak
+            Generation       = $CimGeneration
+        }
+    } catch { }
+}
+
+function Invoke-CimWorkerLoop {
+    param([string]$Section)
+    try {
+        [System.Threading.Thread]::CurrentThread.Priority =
+            [System.Threading.ThreadPriority]::BelowNormal
+    } catch { }
+    $jobKeys = @($Section)
+    if ($Section -eq "disk") {
+        $jobKeys = @("diskFormatted", "diskRaw")
+    }
+    $definitions = @{}
+    foreach ($definition in @(Get-VolatileJobDefinitions)) {
+        $definitions[$definition.Key] = $definition
+    }
+    $errorStreak = 0
+    $lastFetchUtc = $null
+    $freshLimitMs = [Math]::Max(2000, $script:IntervalMs * 4)
+    while (-not $script:SharedState.Stop -and
+           [int]$script:SharedState.CimGeneration[$Section] -eq
+               $CimGeneration) {
+        $loopStart = [DateTime]::UtcNow
+        Set-CimStatus -Section $Section -InFlightSinceUtc $null `
+            -LastFetchUtc $lastFetchUtc -ErrorMessage $null `
+            -ErrorStreak $errorStreak
+        # Skip while the fast reader is supplying this section.
+        $fastFresh = $false
+        try {
+            $fastEntry = $null
+            if ($script:SharedState.FastRows.ContainsKey($Section)) {
+                $fastEntry = $script:SharedState.FastRows[$Section]
+            }
+            if ($fastEntry -and -not $fastEntry.Error -and
+                $fastEntry.ReadUtc -and
+                ([DateTime]::UtcNow -
+                    [DateTime]$fastEntry.ReadUtc).TotalMilliseconds -le
+                    $freshLimitMs -and
+                -not (Get-FastDisabledEntry -Section $Section)) {
+                $fastFresh = $true
+            }
+        } catch { }
+        if (-not $fastFresh) {
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                Set-CimStatus -Section $Section `
+                    -InFlightSinceUtc ([DateTime]::UtcNow) `
+                    -LastFetchUtc $lastFetchUtc -ErrorMessage $null `
+                    -ErrorStreak $errorStreak
+                $fetched = @{}
+                foreach ($jobKey in $jobKeys) {
+                    $definition = $definitions[$jobKey]
+                    if (-not $definition) {
+                        throw "不明な揮発性クエリです: $jobKey"
+                    }
+                    $instances = @(Get-CimInstances `
+                        -ClassName $definition.ClassName `
+                        -Property $definition.Property)
+                    # Plain hashtable rows, same shape as the
+                    # fast-path rows, so merge code is identical.
+                    $rows = New-Object System.Collections.ArrayList
+                    foreach ($instance in $instances) {
+                        $row = @{}
+                        foreach ($property in $definition.Property) {
+                            $row[$property] = $instance.$property
+                        }
+                        [void]$rows.Add($row)
+                    }
+                    $fetched[$jobKey] = @($rows.ToArray())
+                }
+                $watch.Stop()
+                if ([int]$script:SharedState.CimGeneration[$Section] -ne
+                        $CimGeneration) { return }
+                # If the fast reader delivered while CIM was
+                # querying, keep its fresher value instead of
+                # overwriting it with the CIM result.
+                $fastDelivered = $false
+                try {
+                    $fastEntry = $null
+                    if ($script:SharedState.FastRows.ContainsKey($Section)) {
+                        $fastEntry =
+                            $script:SharedState.FastRows[$Section]
+                    }
+                    if ($fastEntry -and -not $fastEntry.Error -and
+                        $fastEntry.ReadUtc -and
+                        ([DateTime]::UtcNow -
+                            [DateTime]$fastEntry.ReadUtc
+                        ).TotalMilliseconds -le $freshLimitMs -and
+                        -not (Get-FastDisabledEntry `
+                            -Section $Section)) {
+                        $fastDelivered = $true
+                    }
+                } catch { }
+                if ($fastDelivered) {
+                    $errorStreak = 0
+                    $lastFetchUtc = [DateTime]::UtcNow
+                    Set-CimStatus -Section $Section `
+                        -InFlightSinceUtc $null `
+                        -LastFetchUtc $lastFetchUtc `
+                        -ErrorMessage $null -ErrorStreak 0
+                    continue
+                }
+                if ($Section -eq "disk") {
+                    Publish-VolatileRows -Section "disk" `
+                        -Rows $fetched["diskFormatted"] `
+                        -DurationMs ([long]$watch.ElapsedMilliseconds) `
+                        -Source "cim"
+                    $script:SharedState.Volatile["diskRaw"] = @{
+                        Rows       = @($fetched["diskRaw"])
+                        ReadUtc    = [DateTime]::UtcNow
+                        DurationMs = [long]$watch.ElapsedMilliseconds
+                        Source     = "cim"
+                    }
+                } else {
+                    Publish-VolatileRows -Section $Section `
+                        -Rows $fetched[$Section] `
+                        -DurationMs ([long]$watch.ElapsedMilliseconds) `
+                        -Source "cim"
+                }
+                $errorStreak = 0
+                $lastFetchUtc = [DateTime]::UtcNow
+                Set-CimStatus -Section $Section `
+                    -InFlightSinceUtc $null `
+                    -LastFetchUtc $lastFetchUtc -ErrorMessage $null `
+                    -ErrorStreak 0
+            } catch {
+                $watch.Stop()
+                $errorStreak++
+                Set-CimStatus -Section $Section `
+                    -InFlightSinceUtc $null `
+                    -LastFetchUtc $lastFetchUtc `
+                    -ErrorMessage $_.Exception.Message `
+                    -ErrorStreak $errorStreak
+                if ($errorStreak -eq 1 -or ($errorStreak % 20) -eq 0) {
+                    try {
+                        Write-Host ("[cim] {0} のCIM取得に失敗" +
+                            "（{1}回連続）: {2}" -f $Section,
+                            $errorStreak, $_.Exception.Message) `
+                            -ForegroundColor Yellow
+                    } catch { }
+                }
+            }
+        }
+        $elapsedMs = ([DateTime]::UtcNow - $loopStart).TotalMilliseconds
+        $sleepMs = $script:IntervalMs - $elapsedMs
+        if ($sleepMs -lt 0) { $sleepMs = 0 }
+        $slept = 0
+        while ($slept -lt $sleepMs -and
+               -not $script:SharedState.Stop -and
+               [int]$script:SharedState.CimGeneration[$Section] -eq
+                   $CimGeneration) {
+            $slice = [Math]::Min(50, $sleepMs - $slept)
+            Start-Sleep -Milliseconds $slice
+            $slept += $slice
+        }
+    }
+}
+
+# ------------------------------------------------------- disk treemap
+# WizTree-like folder-size tree (v1.8.0). Scanning runs in a
+# dedicated low-priority runspace; the API returns progress
+# while scanning and the finished tree afterwards. Results are
+# cached in data\diskmap-<drive>.json and reloaded at startup.
+# Reparse points (symlinks/junctions) are never followed, and
+# access-denied entries are skipped and counted.
+
+$script:DiskMapNodeCount = 0
+$script:DiskMapNodeCap = 20000
+
+function Complete-DiskMapNode {
+    # Bottom-up subtree totals.
+    param($Node)
+    $size = [long]$Node.FileBytes
+    $files = [long]$Node.FileCount
+    $dirs = [long]0
+    foreach ($child in @($Node.Children.Values)) {
+        Complete-DiskMapNode -Node $child
+        $size += [long]$child.Size
+        $files += [long]$child.Files
+        $dirs += 1 + [long]$child.Dirs
+    }
+    $Node.Size = $size
+    $Node.Files = $files
+    $Node.Dirs = $dirs
+}
+
+function ConvertTo-DiskMapTree {
+    # Prune to a JSON-friendly tree: children sorted by size
+    # descending; nodes beyond the top 50 that are also below
+    # 0.05% of the parent (and anything past the global node
+    # cap) are folded into a single "(その他)" node. Large
+    # files kept during the scan appear as leaf nodes.
+    param($Node)
+    $script:DiskMapNodeCount++
+    $candidates = New-Object System.Collections.ArrayList
+    foreach ($child in @($Node.Children.Values)) {
+        [void]$candidates.Add(@{
+            Kind = "dir"; Node = $child; Size = [long]$child.Size
+            Files = [long]$child.Files; Dirs = [long]$child.Dirs
+        })
+    }
+    $topFileBytes = [long]0
+    foreach ($file in @($Node.TopFiles.ToArray())) {
+        $topFileBytes += [long]$file.Size
+        [void]$candidates.Add(@{
+            Kind = "file"; File = $file; Size = [long]$file.Size
+            Files = [long]1; Dirs = [long]0
+        })
+    }
+    $sorted = @($candidates.ToArray() |
+        Sort-Object { [long]$_.Size } -Descending)
+    $children = New-Object System.Collections.ArrayList
+    $otherSize = [long]$Node.FileBytes - $topFileBytes
+    if ($otherSize -lt 0) { $otherSize = 0 }
+    $otherFiles = [long]$Node.FileCount -
+        [long]$Node.TopFiles.Count
+    if ($otherFiles -lt 0) { $otherFiles = 0 }
+    $otherDirs = [long]0
+    $threshold = [double]$Node.Size * 0.0005
+    $rank = 0
+    foreach ($candidate in $sorted) {
+        $rank++
+        $keep = ($rank -le 50 -or
+            [double]$candidate.Size -ge $threshold)
+        if ($keep -and
+            $script:DiskMapNodeCount -ge $script:DiskMapNodeCap) {
+            $keep = $false
+        }
+        if (-not $keep) {
+            $otherSize += [long]$candidate.Size
+            $otherFiles += [long]$candidate.Files
+            if ($candidate.Kind -eq "dir") {
+                $otherDirs += 1 + [long]$candidate.Dirs
+            }
+            continue
+        }
+        if ($candidate.Kind -eq "dir") {
+            [void]$children.Add(
+                (ConvertTo-DiskMapTree -Node $candidate.Node))
+        } else {
+            $script:DiskMapNodeCount++
+            [void]$children.Add([ordered]@{
+                name     = $candidate.File.Name
+                path     = $candidate.File.Path
+                size     = [long]$candidate.File.Size
+                files    = 1
+                dirs     = 0
+                children = @()
+            })
+        }
+    }
+    if ($otherSize -gt 0 -or $otherFiles -gt 0 -or
+        $otherDirs -gt 0) {
+        $script:DiskMapNodeCount++
+        [void]$children.Add([ordered]@{
+            name     = "(その他)"
+            path     = $null
+            size     = $otherSize
+            files    = $otherFiles
+            dirs     = $otherDirs
+            children = @()
+        })
+    }
+    $orderedChildren = @($children.ToArray() |
+        Sort-Object { [long]$_.size } -Descending)
+    return [ordered]@{
+        name     = $Node.Name
+        path     = $Node.Path
+        size     = [long]$Node.Size
+        files    = [long]$Node.Files
+        dirs     = [long]$Node.Dirs
+        children = @($orderedChildren)
+    }
+}
+
+function Invoke-DiskMapScan {
+    # Worker body (own runspace). Iterative stack walk so deep
+    # trees cannot blow the call stack during enumeration.
+    param([string]$Drive)
+    try {
+        [System.Threading.Thread]::CurrentThread.Priority =
+            [System.Threading.ThreadPriority]::BelowNormal
+    } catch { }
+    $letter = $Drive.ToUpperInvariant()
+    $entry = $script:SharedState.DiskMaps[$letter]
+    if (-not $entry) { return }
+    $rootPath = $letter + ":\"
+    try {
+        $driveInfo = New-Object System.IO.DriveInfo($letter)
+        $totalBytes = [long]$driveInfo.TotalSize
+        $freeBytes = [long]$driveInfo.TotalFreeSpace
+        $root = @{
+            Name = $rootPath; Path = $rootPath
+            FileBytes = [long]0; FileCount = [long]0
+            Children = @{}
+            TopFiles = New-Object System.Collections.ArrayList
+            TopMinSize = [long]-1
+            Size = [long]0; Files = [long]0; Dirs = [long]0
+        }
+        $stack = New-Object System.Collections.Stack
+        $stack.Push(@{
+            Node = $root
+            Dir  = (New-Object System.IO.DirectoryInfo($rootPath))
+        })
+        $fileTotal = [long]0
+        $dirTotal = [long]0
+        $byteTotal = [long]0
+        $skipped = [long]0
+        $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($stack.Count -gt 0) {
+            if ($script:SharedState.Stop -or
+                [int]$entry.Generation -ne $DiskMapGeneration) {
+                return
+            }
+            $item = $stack.Pop()
+            $node = $item.Node
+            $dir = $item.Dir
+            $dirTotal++
+            try {
+                foreach ($file in $dir.EnumerateFiles()) {
+                    try {
+                        $length = [long]$file.Length
+                    } catch {
+                        $skipped++
+                        continue
+                    }
+                    $node.FileBytes += $length
+                    $node.FileCount++
+                    $fileTotal++
+                    $byteTotal += $length
+                    # Keep the 20 largest files per folder as
+                    # treemap leaves; the rest folds into
+                    # "(その他)" at finalize time.
+                    if ($node.TopFiles.Count -lt 20) {
+                        [void]$node.TopFiles.Add(@{
+                            Name = $file.Name
+                            Path = $file.FullName
+                            Size = $length
+                        })
+                        if ($node.TopMinSize -lt 0 -or
+                            $length -lt $node.TopMinSize) {
+                            $node.TopMinSize = $length
+                        }
+                    } elseif ($length -gt $node.TopMinSize) {
+                        $minIndex = 0
+                        for ($i = 1; $i -lt $node.TopFiles.Count;
+                                $i++) {
+                            if ($node.TopFiles[$i].Size -lt
+                                    $node.TopFiles[$minIndex].Size) {
+                                $minIndex = $i
+                            }
+                        }
+                        $node.TopFiles[$minIndex] = @{
+                            Name = $file.Name
+                            Path = $file.FullName
+                            Size = $length
+                        }
+                        $newMin = [long]::MaxValue
+                        foreach ($kept in $node.TopFiles) {
+                            if ($kept.Size -lt $newMin) {
+                                $newMin = [long]$kept.Size
+                            }
+                        }
+                        $node.TopMinSize = $newMin
+                    }
+                }
+            } catch {
+                $skipped++
+            }
+            try {
+                foreach ($sub in $dir.EnumerateDirectories()) {
+                    try {
+                        if (($sub.Attributes -band
+                                [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                            continue
+                        }
+                    } catch {
+                        $skipped++
+                        continue
+                    }
+                    $child = @{
+                        Name = $sub.Name; Path = $sub.FullName
+                        FileBytes = [long]0; FileCount = [long]0
+                        Children = @{}
+                        TopFiles = New-Object `
+                            System.Collections.ArrayList
+                        TopMinSize = [long]-1
+                        Size = [long]0; Files = [long]0
+                        Dirs = [long]0
+                    }
+                    $node.Children[$sub.Name] = $child
+                    $stack.Push(@{ Node = $child; Dir = $sub })
+                }
+            } catch {
+                $skipped++
+            }
+            if ($progressWatch.ElapsedMilliseconds -ge 500) {
+                $progressWatch.Restart()
+                if ([int]$entry.Generation -ne
+                        $DiskMapGeneration) { return }
+                $entry.Progress = [ordered]@{
+                    files       = $fileTotal
+                    dirs        = $dirTotal
+                    bytes       = $byteTotal
+                    currentPath = $dir.FullName
+                }
+                $entry.SkippedDirs = $skipped
+                $entry.HeartbeatUtc = [DateTime]::UtcNow
+            }
+        }
+        Complete-DiskMapNode -Node $root
+        $script:DiskMapNodeCount = 0
+        $tree = ConvertTo-DiskMapTree -Node $root
+        if ([int]$entry.Generation -ne $DiskMapGeneration) {
+            return
+        }
+        $scannedAt = (Get-Date).ToString("o")
+        $response = [ordered]@{
+            drive       = $letter
+            state       = "ready"
+            progress    = [ordered]@{
+                files       = $fileTotal
+                dirs        = $dirTotal
+                bytes       = $byteTotal
+                currentPath = $null
+            }
+            scannedAt   = $scannedAt
+            totalBytes  = $totalBytes
+            freeBytes   = $freeBytes
+            skippedDirs = $skipped
+            error       = $null
+            tree        = $tree
+        }
+        $json = $response | ConvertTo-Json -Depth 100 -Compress
+        try {
+            $dataDir = Get-DataDir
+            $cachePath = Join-Path $dataDir `
+                ("diskmap-" + $letter + ".json")
+            $tempPath = $cachePath + ".tmp"
+            [System.IO.File]::WriteAllText($tempPath, $json,
+                (New-Object System.Text.UTF8Encoding($false)))
+            Move-Item -LiteralPath $tempPath `
+                -Destination $cachePath -Force
+        } catch {
+            try {
+                Write-Host ("[diskmap] キャッシュ保存に失敗: {0}" -f
+                    $_.Exception.Message) -ForegroundColor Yellow
+            } catch { }
+        }
+        $entry.State = "ready"
+        $entry.Progress = $response.progress
+        $entry.ScannedAt = $scannedAt
+        $entry.TotalBytes = $totalBytes
+        $entry.FreeBytes = $freeBytes
+        $entry.SkippedDirs = $skipped
+        $entry.Error = $null
+        $entry.Tree = $tree
+        $entry.Json = $json
+        $entry.HeartbeatUtc = [DateTime]::UtcNow
+        try {
+            Write-Host ("[diskmap] {0}: 走査完了 " +
+                "（ファイル{1}件、フォルダ{2}件、スキップ{3}件）" -f
+                $letter, $fileTotal, $dirTotal, $skipped) `
+                -ForegroundColor DarkGray
+        } catch { }
+    } catch {
+        if ([int]$entry.Generation -eq $DiskMapGeneration) {
+            $entry.State = "error"
+            $entry.Error = $_.Exception.Message
+            $entry.HeartbeatUtc = [DateTime]::UtcNow
+        }
+        try {
+            Write-Host ("[diskmap] {0}: 走査に失敗: {1}" -f
+                $letter, $_.Exception.Message) `
+                -ForegroundColor Yellow
+        } catch { }
+    }
+}
+
+function Load-DiskMapCache {
+    # Startup: reload cached trees so the API can answer
+    # state=ready immediately, before any new scan.
+    try {
+        $dataDir = Get-DataDir
+        foreach ($file in @(Get-ChildItem -LiteralPath $dataDir `
+                -Filter "diskmap-?.json" -ErrorAction SilentlyContinue)) {
+            if ($file.Name -notmatch "^diskmap-([A-Za-z])\.json$") {
+                continue
+            }
+            $letter = $Matches[1].ToUpperInvariant()
+            try {
+                $json = [System.IO.File]::ReadAllText($file.FullName,
+                    [System.Text.Encoding]::UTF8)
+                $parsed = $json | ConvertFrom-Json
+                if (-not $parsed.tree) { continue }
+                $script:SharedState.DiskMaps[$letter] = @{
+                    State       = "ready"
+                    Progress    = $parsed.progress
+                    ScannedAt   = $parsed.scannedAt
+                    TotalBytes  = $parsed.totalBytes
+                    FreeBytes   = $parsed.freeBytes
+                    SkippedDirs = $parsed.skippedDirs
+                    Error       = $null
+                    Tree        = $parsed.tree
+                    Json        = $json
+                    Generation  = 0
+                    HeartbeatUtc = [DateTime]::UtcNow
+                }
+            } catch {
+                continue
+            }
+        }
+    } catch { }
+}
+
+# ------------------------------------------------------ file search
+# Everything (es.exe) when available, otherwise a self-built
+# in-memory index over all fixed + removable drives, persisted
+# to data\search-index.json(.gz). Index arrays are plain typed
+# arrays (paths / lowercase paths / sizes / modified ticks /
+# isDir) so ~1M entries stay manageable; substring search runs
+# in the native helper when compiled, else a PowerShell loop.
+
+function Find-Everything {
+    $state = $script:SharedState.SearchState
+    if ($state.EverythingPath) { return $state.EverythingPath }
+    if ($state.EverythingCheckedUtc -and
+        ([DateTime]::UtcNow -
+            [DateTime]$state.EverythingCheckedUtc).TotalSeconds -lt 60) {
+        return $null
+    }
+    $state.EverythingCheckedUtc = [DateTime]::UtcNow
+    $found = $null
+    try {
+        $command = Get-Command "es.exe" -ErrorAction SilentlyContinue
+        if ($command) { $found = $command.Source }
+    } catch { }
+    if (-not $found) {
+        $candidates = New-Object System.Collections.ArrayList
+        [void]$candidates.Add((Join-Path $script:AgentDir "es.exe"))
+        foreach ($baseDir in @($env:ProgramFiles,
+                ${env:ProgramFiles(x86)})) {
+            if ($baseDir) {
+                [void]$candidates.Add(
+                    (Join-Path $baseDir "Everything\es.exe"))
+            }
+        }
+        if ($env:LOCALAPPDATA) {
+            [void]$candidates.Add((Join-Path $env:LOCALAPPDATA `
+                "Programs\Everything\es.exe"))
+            [void]$candidates.Add((Join-Path $env:LOCALAPPDATA `
+                "Everything\es.exe"))
+        }
+        foreach ($candidate in $candidates) {
+            if ($candidate -and
+                (Test-Path -LiteralPath $candidate)) {
+                $found = $candidate
+                break
+            }
+        }
+    }
+    if ($found) { $state.EverythingPath = $found }
+    return $found
+}
+
+function ConvertTo-SearchResultItem {
+    param([string]$Path, $Size, $Modified, [bool]$IsDir)
+    $name = $Path
+    try {
+        $leaf = Split-Path -Leaf $Path
+        if ($leaf) { $name = $leaf }
+    } catch { }
+    return [ordered]@{
+        path     = $Path
+        name     = $name
+        size     = $(if ($IsDir) { $null } else { $Size })
+        modified = $Modified
+        isDir    = $IsDir
+    }
+}
+
+function Invoke-EverythingSearch {
+    # Returns a response object, or $null to fall back to the
+    # self-built index. es.exe stdout uses the OEM code page
+    # (mojibake for non-ASCII paths), so results are captured
+    # through a UTF-8 CSV export file in data\ instead.
+    param([string]$EsPath, [string]$Query, [int]$Limit)
+    $tempPath = $null
+    try {
+        $dataDir = Get-DataDir
+        $tempPath = Join-Path $dataDir ("es-export-" +
+            [System.Guid]::NewGuid().ToString("N") + ".csv")
+        $quotedQuery = '"' + ($Query -replace '"', '\"') + '"'
+        $arguments = "-export-csv `"$tempPath`" -n " +
+            ($Limit + 1) + " -no-header " + $quotedQuery
+        $result = Invoke-ProcessCapture -FilePath $EsPath `
+            -Arguments $arguments -TimeoutMs 1800
+        if (-not $result -or $result.ExitCode -ne 0 -or
+            -not (Test-Path -LiteralPath $tempPath)) {
+            return $null
+        }
+        $paths = New-Object System.Collections.ArrayList
+        $csvText = [System.IO.File]::ReadAllText($tempPath,
+            [System.Text.Encoding]::UTF8)
+        if ($csvText.Trim().Length -gt 0) {
+            foreach ($row in @($csvText |
+                    ConvertFrom-Csv -Header "Path")) {
+                if ($row.Path) { [void]$paths.Add([string]$row.Path) }
+            }
+        }
+        $truncated = ($paths.Count -gt $Limit)
+        $total = $paths.Count
+        if ($truncated) {
+            $countResult = Invoke-ProcessCapture -FilePath $EsPath `
+                -Arguments ("-get-result-count " + $quotedQuery) `
+                -TimeoutMs 1000
+            $parsedTotal = $null
+            if ($countResult -and $countResult.ExitCode -eq 0 -and
+                $countResult.StdOut -match "(\d+)") {
+                $parsedTotal = ConvertTo-LongOrNull $Matches[1]
+            }
+            if ($null -ne $parsedTotal) {
+                $total = $parsedTotal
+            } else {
+                $total = $Limit + 1
+            }
+            while ($paths.Count -gt $Limit) {
+                $paths.RemoveAt($paths.Count - 1)
+            }
+        }
+        $results = New-Object System.Collections.ArrayList
+        foreach ($path in $paths) {
+            $isDir = $false
+            $size = $null
+            $modified = $null
+            try {
+                if ([System.IO.Directory]::Exists($path)) {
+                    $isDir = $true
+                    $modified = ([System.IO.Directory]::`
+                        GetLastWriteTime($path)).ToString("o")
+                } elseif ([System.IO.File]::Exists($path)) {
+                    $info = New-Object System.IO.FileInfo($path)
+                    $size = [long]$info.Length
+                    $modified = $info.LastWriteTime.ToString("o")
+                }
+            } catch { }
+            [void]$results.Add((ConvertTo-SearchResultItem `
+                -Path $path -Size $size -Modified $modified `
+                -IsDir $isDir))
+        }
+        return [ordered]@{
+            state     = "ready"
+            source    = "everything"
+            indexedAt = $script:SharedState.SearchState.IndexedAt
+            total     = $total
+            truncated = [bool]$truncated
+            results   = @($results.ToArray())
+        }
+    } catch {
+        return $null
+    } finally {
+        if ($tempPath) {
+            try {
+                Remove-Item -LiteralPath $tempPath -Force `
+                    -ErrorAction SilentlyContinue
+            } catch { }
+        }
+    }
+}
+
+function Save-SearchIndex {
+    param($Index)
+    $dataDir = Get-DataDir
+    $useGzip = ($Index.Count -gt 50000)
+    $fileName = "search-index.json"
+    if ($useGzip) { $fileName = "search-index.json.gz" }
+    $path = Join-Path $dataDir $fileName
+    $tempPath = $path + ".tmp"
+    if (Initialize-NativeHelper) {
+        [AoiMonitorNative]::SaveIndex($tempPath, $useGzip,
+            [string]$Index.IndexedAt, $Index.Paths, $Index.Sizes,
+            $Index.Ticks, $Index.IsDir)
+    } else {
+        $fileStream = New-Object System.IO.FileStream($tempPath,
+            [System.IO.FileMode]::Create,
+            [System.IO.FileAccess]::Write)
+        $stream = $fileStream
+        $gzipStream = $null
+        if ($useGzip) {
+            $gzipStream = New-Object `
+                System.IO.Compression.GZipStream($fileStream,
+                    [System.IO.Compression.CompressionMode]::Compress)
+            $stream = $gzipStream
+        }
+        $writer = New-Object System.IO.StreamWriter($stream,
+            (New-Object System.Text.UTF8Encoding($false)))
+        try {
+            $writer.Write('{"indexedAt":')
+            $writer.Write(($Index.IndexedAt |
+                ConvertTo-Json -Compress))
+            $writer.Write(',"count":')
+            $writer.Write($Index.Count)
+            $writer.Write(',"entries":[')
+            for ($i = 0; $i -lt $Index.Count; $i++) {
+                if ($i -gt 0) { $writer.Write(',') }
+                $escaped = $Index.Paths[$i] -replace '\\', '\\\\' `
+                    -replace '"', '\"'
+                $writer.Write('["')
+                $writer.Write($escaped)
+                $writer.Write('",')
+                $writer.Write($Index.Sizes[$i])
+                $writer.Write(',')
+                $writer.Write($Index.Ticks[$i])
+                $writer.Write(',')
+                if ($Index.IsDir[$i]) {
+                    $writer.Write('true]')
+                } else {
+                    $writer.Write('false]')
+                }
+            }
+            $writer.Write(']}')
+        } finally {
+            $writer.Dispose()
+            if ($gzipStream) { $gzipStream.Dispose() }
+            $fileStream.Dispose()
+        }
+    }
+    Move-Item -LiteralPath $tempPath -Destination $path -Force
+    $otherName = "search-index.json.gz"
+    if ($useGzip) { $otherName = "search-index.json" }
+    $otherPath = Join-Path $dataDir $otherName
+    if (Test-Path -LiteralPath $otherPath) {
+        Remove-Item -LiteralPath $otherPath -Force `
+            -ErrorAction SilentlyContinue
+    }
+}
+
+function Load-SearchIndex {
+    # Returns an index object or $null.
+    $dataDir = Get-DataDir
+    $candidates = @(
+        @{ Path = (Join-Path $dataDir "search-index.json.gz")
+           Gzip = $true },
+        @{ Path = (Join-Path $dataDir "search-index.json")
+           Gzip = $false }
+    )
+    foreach ($candidate in $candidates) {
+        if (-not (Test-Path -LiteralPath $candidate.Path)) {
+            continue
+        }
+        try {
+            $indexedAt = $null
+            $paths = $null; $sizes = $null
+            $ticks = $null; $isDir = $null
+            if (Initialize-NativeHelper) {
+                $ok = [AoiMonitorNative]::LoadIndex(
+                    $candidate.Path, [bool]$candidate.Gzip,
+                    [ref]$indexedAt, [ref]$paths, [ref]$sizes,
+                    [ref]$ticks, [ref]$isDir)
+                if (-not $ok -or -not $paths) { continue }
+            } else {
+                $text = $null
+                if ($candidate.Gzip) {
+                    $fileStream = New-Object System.IO.FileStream(
+                        $candidate.Path, [System.IO.FileMode]::Open,
+                        [System.IO.FileAccess]::Read)
+                    $gzipStream = New-Object `
+                        System.IO.Compression.GZipStream($fileStream,
+                            [System.IO.Compression.CompressionMode]::`
+                                Decompress)
+                    $reader = New-Object System.IO.StreamReader(
+                        $gzipStream, [System.Text.Encoding]::UTF8)
+                    try { $text = $reader.ReadToEnd() }
+                    finally {
+                        $reader.Dispose()
+                        $gzipStream.Dispose()
+                        $fileStream.Dispose()
+                    }
+                } else {
+                    $text = [System.IO.File]::ReadAllText(
+                        $candidate.Path,
+                        [System.Text.Encoding]::UTF8)
+                }
+                $parsed = $text | ConvertFrom-Json
+                if (-not $parsed.entries) { continue }
+                $indexedAt = $parsed.indexedAt
+                $pathList = New-Object System.Collections.ArrayList
+                $sizeList = New-Object System.Collections.ArrayList
+                $tickList = New-Object System.Collections.ArrayList
+                $dirList = New-Object System.Collections.ArrayList
+                foreach ($entry in @($parsed.entries)) {
+                    [void]$pathList.Add([string]$entry[0])
+                    [void]$sizeList.Add([long]$entry[1])
+                    [void]$tickList.Add([long]$entry[2])
+                    [void]$dirList.Add([bool]$entry[3])
+                }
+                $paths = [string[]]$pathList.ToArray([string])
+                $sizes = [long[]]$sizeList.ToArray([long])
+                $ticks = [long[]]$tickList.ToArray([long])
+                $isDir = [bool[]]$dirList.ToArray([bool])
+            }
+            $pathsLower = $null
+            if (Initialize-NativeHelper) {
+                $pathsLower = [AoiMonitorNative]::ToLowerArray($paths)
+            } else {
+                $pathsLower = [string[]]::new($paths.Length)
+                for ($i = 0; $i -lt $paths.Length; $i++) {
+                    $pathsLower[$i] =
+                        $paths[$i].ToLowerInvariant()
+                }
+            }
+            return @{
+                Paths      = $paths
+                PathsLower = $pathsLower
+                Sizes      = $sizes
+                Ticks      = $ticks
+                IsDir      = $isDir
+                Count      = $paths.Length
+                IndexedAt  = $indexedAt
+            }
+        } catch {
+            continue
+        }
+    }
+    return $null
+}
+
+function Build-SearchIndex {
+    # Full walk of fixed + removable drives. Runs in the search
+    # worker runspace at low priority; progress and heartbeat go
+    # to shared state. Reparse points are not followed.
+    $state = $script:SharedState.SearchState
+    $paths = New-Object System.Collections.ArrayList
+    $sizes = New-Object System.Collections.ArrayList
+    $ticks = New-Object System.Collections.ArrayList
+    $isDir = New-Object System.Collections.ArrayList
+    $fileTotal = [long]0
+    $dirTotal = [long]0
+    $skipped = [long]0
+    $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($drive in @([System.IO.DriveInfo]::GetDrives())) {
+        try {
+            if (-not $drive.IsReady) { continue }
+            if ($drive.DriveType -ne
+                    [System.IO.DriveType]::Fixed -and
+                $drive.DriveType -ne
+                    [System.IO.DriveType]::Removable) {
+                continue
+            }
+        } catch { continue }
+        $stack = New-Object System.Collections.Stack
+        $stack.Push((New-Object System.IO.DirectoryInfo(
+            $drive.RootDirectory.FullName)))
+        while ($stack.Count -gt 0) {
+            if ($script:SharedState.Stop -or
+                [int]$script:SharedState.SearchIndexGeneration -ne
+                    $SearchIndexGeneration) {
+                return $null
+            }
+            $dir = $stack.Pop()
+            $dirTotal++
+            try {
+                foreach ($file in $dir.EnumerateFiles()) {
+                    try {
+                        [void]$paths.Add($file.FullName)
+                        [void]$sizes.Add([long]$file.Length)
+                        [void]$ticks.Add(
+                            $file.LastWriteTimeUtc.Ticks)
+                        [void]$isDir.Add($false)
+                        $fileTotal++
+                    } catch {
+                        $skipped++
+                    }
+                }
+            } catch {
+                $skipped++
+            }
+            try {
+                foreach ($sub in $dir.EnumerateDirectories()) {
+                    try {
+                        if (($sub.Attributes -band
+                                [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                            continue
+                        }
+                        [void]$paths.Add($sub.FullName)
+                        [void]$sizes.Add([long]0)
+                        [void]$ticks.Add(
+                            $sub.LastWriteTimeUtc.Ticks)
+                        [void]$isDir.Add($true)
+                        $stack.Push($sub)
+                    } catch {
+                        $skipped++
+                    }
+                }
+            } catch {
+                $skipped++
+            }
+            if ($progressWatch.ElapsedMilliseconds -ge 500) {
+                $progressWatch.Restart()
+                $state.Progress = [ordered]@{
+                    files       = $fileTotal
+                    dirs        = $dirTotal
+                    currentPath = $dir.FullName
+                }
+                $state.HeartbeatUtc = [DateTime]::UtcNow
+            }
+        }
+    }
+    $pathArray = [string[]]$paths.ToArray([string])
+    $pathsLower = $null
+    if (Initialize-NativeHelper) {
+        $pathsLower = [AoiMonitorNative]::ToLowerArray($pathArray)
+    } else {
+        $pathsLower = [string[]]::new($pathArray.Length)
+        for ($i = 0; $i -lt $pathArray.Length; $i++) {
+            $pathsLower[$i] = $pathArray[$i].ToLowerInvariant()
+        }
+    }
+    return @{
+        Paths      = $pathArray
+        PathsLower = $pathsLower
+        Sizes      = [long[]]$sizes.ToArray([long])
+        Ticks      = [long[]]$ticks.ToArray([long])
+        IsDir      = [bool[]]$isDir.ToArray([bool])
+        Count      = $pathArray.Length
+        IndexedAt  = (Get-Date).ToString("o")
+        Skipped    = $skipped
+    }
+}
+
+function Invoke-SearchIndexLoop {
+    # Search index worker (own runspace). Loads the persisted
+    # index, builds one when missing (unless Everything covers
+    # search, to avoid hammering the disks for a fallback), and
+    # rebuilds on request.
+    try {
+        [System.Threading.Thread]::CurrentThread.Priority =
+            [System.Threading.ThreadPriority]::BelowNormal
+    } catch { }
+    $state = $script:SharedState.SearchState
+    try {
+        [void](Initialize-NativeHelper)
+        $everything = Find-Everything
+        $loaded = Load-SearchIndex
+        if ($loaded) {
+            $state.Index = $loaded
+            $state.IndexedAt = $loaded.IndexedAt
+            $state.Count = $loaded.Count
+        }
+        if ($everything) {
+            $state.State = "ready"
+            $state.Source = "everything"
+        } elseif ($loaded) {
+            $state.State = "ready"
+            $state.Source = "index"
+        } else {
+            $state.ReindexRequested = $true
+        }
+        while (-not $script:SharedState.Stop -and
+               [int]$script:SharedState.SearchIndexGeneration -eq
+                   $SearchIndexGeneration) {
+            $state.HeartbeatUtc = [DateTime]::UtcNow
+            if ($state.ReindexRequested) {
+                $state.ReindexRequested = $false
+                $state.State = "indexing"
+                $state.Progress = [ordered]@{
+                    files = 0; dirs = 0; currentPath = $null
+                }
+                try {
+                    Write-Host ("[search] ファイルインデックスを" +
+                        "構築します。") -ForegroundColor DarkGray
+                } catch { }
+                $built = Build-SearchIndex
+                if ($built -and
+                    [int]$script:SharedState.SearchIndexGeneration -eq
+                        $SearchIndexGeneration) {
+                    $state.Index = $built
+                    $state.IndexedAt = $built.IndexedAt
+                    $state.Count = $built.Count
+                    $state.Error = $null
+                    try {
+                        Save-SearchIndex -Index $built
+                    } catch {
+                        $state.Error = "インデックス保存に失敗: " +
+                            $_.Exception.Message
+                        try {
+                            Write-Host ("[search] {0}" -f
+                                $state.Error) `
+                                -ForegroundColor Yellow
+                        } catch { }
+                    }
+                    try {
+                        Write-Host ("[search] インデックス構築完了" +
+                            "（{0}件）。" -f $built.Count) `
+                            -ForegroundColor DarkGray
+                    } catch { }
+                }
+                if (Find-Everything) {
+                    $state.State = "ready"
+                    $state.Source = "everything"
+                } elseif ($state.Index) {
+                    $state.State = "ready"
+                    $state.Source = "index"
+                } else {
+                    $state.State = "unavailable"
+                    $state.Source = $null
+                }
+                $state.Progress = $null
+            }
+            Start-Sleep -Milliseconds 500
+        }
+    } catch {
+        $state.Error = $_.Exception.Message
+        if (-not $state.Index -and -not (Find-Everything)) {
+            $state.State = "unavailable"
+        }
+        try {
+            Write-Host ("[search] インデックスワーカーが例外で" +
+                "停止しました: {0}" -f $_.Exception.Message) `
+                -ForegroundColor Yellow
+        } catch { }
+    }
+}
+
+function Invoke-IndexSearch {
+    param($Index, [string]$Query, [int]$Limit)
+    $terms = @($Query.ToLowerInvariant() -split "\s+" |
+        Where-Object { $_ -ne "" })
+    if ($terms.Count -eq 0) {
+        return [ordered]@{
+            state = "ready"; source = "index"
+            indexedAt = $Index.IndexedAt; total = 0
+            truncated = $false; results = @()
+        }
+    }
+    $total = 0
+    $indices = @()
+    if (Initialize-NativeHelper) {
+        $indices = @([AoiMonitorNative]::SearchPaths(
+            $Index.PathsLower, [string[]]$terms, $Limit,
+            [ref]$total))
+    } else {
+        $hits = New-Object System.Collections.ArrayList
+        for ($i = 0; $i -lt $Index.Count; $i++) {
+            $candidate = $Index.PathsLower[$i]
+            $matched = $true
+            foreach ($term in $terms) {
+                if ($candidate.IndexOf($term,
+                        [System.StringComparison]::Ordinal) -lt 0) {
+                    $matched = $false
+                    break
+                }
+            }
+            if ($matched) {
+                $total++
+                if ($hits.Count -lt $Limit) {
+                    [void]$hits.Add($i)
+                }
+            }
+        }
+        $indices = @($hits.ToArray())
+    }
+    $results = New-Object System.Collections.ArrayList
+    foreach ($index in $indices) {
+        $modified = $null
+        try {
+            $modified = ([DateTime]::new(
+                [long]$Index.Ticks[$index],
+                [DateTimeKind]::Utc)).ToLocalTime().ToString("o")
+        } catch { }
+        [void]$results.Add((ConvertTo-SearchResultItem `
+            -Path $Index.Paths[$index] `
+            -Size ([long]$Index.Sizes[$index]) `
+            -Modified $modified `
+            -IsDir ([bool]$Index.IsDir[$index])))
+    }
+    return [ordered]@{
+        state     = "ready"
+        source    = "index"
+        indexedAt = $Index.IndexedAt
+        total     = $total
+        truncated = [bool]($total -gt $results.Count)
+        results   = @($results.ToArray())
+    }
+}
+
+function Get-SearchResponse {
+    param([string]$Query, [int]$Limit)
+    $state = $script:SharedState.SearchState
+    $everything = Find-Everything
+    if ($everything -and $Query.Trim().Length -gt 0) {
+        $response = Invoke-EverythingSearch -EsPath $everything `
+            -Query $Query -Limit $Limit
+        if ($response) { return $response }
+        $state.Error = "Everything検索に失敗したため" +
+            "自前インデックスへ切り替えました。"
+        if (-not $state.Index -and
+            $state.State -ne "indexing") {
+            $state.ReindexRequested = $true
+        }
+    }
+    if ($state.Index) {
+        return Invoke-IndexSearch -Index $state.Index `
+            -Query $Query -Limit $Limit
+    }
+    if ($everything) {
+        # Empty query with Everything available: ready, no rows.
+        return [ordered]@{
+            state = "ready"; source = "everything"
+            indexedAt = $state.IndexedAt; total = 0
+            truncated = $false; results = @()
+        }
+    }
+    $responseState = "unavailable"
+    if ($state.State -eq "indexing") {
+        $responseState = "indexing"
+    } else {
+        $state.ReindexRequested = $true
+        $responseState = "indexing"
+    }
+    return [ordered]@{
+        state     = $responseState
+        source    = $null
+        indexedAt = $state.IndexedAt
+        total     = 0
+        truncated = $false
+        results   = @()
+    }
+}
+
+function Get-SearchStatusObject {
+    $state = $script:SharedState.SearchState
+    $everything = Find-Everything
+    $source = $null
+    if ($everything) {
+        $source = "everything"
+    } elseif ($state.Index) {
+        $source = "index"
+    }
+    $statusState = [string]$state.State
+    if (-not $statusState) { $statusState = "unavailable" }
+    if ($statusState -eq "unavailable" -and $source) {
+        $statusState = "ready"
+    }
+    return [ordered]@{
+        state               = $statusState
+        source              = $source
+        indexedAt           = $state.IndexedAt
+        count               = [long]$state.Count
+        progress            = $state.Progress
+        everythingAvailable = [bool]$everything
+        error               = $state.Error
+    }
+}
+
+# ------------------------------------------------- history + alerts
+# Storage health history (v1.8.0): one record per disk at
+# startup and then hourly, appended to data\history.jsonl and
+# pruned to 90 days. The recorder runs in its own runspace and
+# reads the disk summary the collector publishes each cycle, so
+# file IO never touches the collection cycle. Free-space
+# alerts ride along in /api/metrics as a top-level alerts array.
+
+$script:HistoryWarnFreePercent = 5
+$script:HistoryCritFreePercent = 2
+
+function Get-DiskAlerts {
+    param($Disks)
+    $alerts = New-Object System.Collections.ArrayList
+    foreach ($disk in @($Disks)) {
+        if ($null -eq $disk.sizeBytes -or
+            $null -eq $disk.freeBytes -or
+            [long]$disk.sizeBytes -le 0) { continue }
+        $freePercent = [double]$disk.freeBytes /
+            [double]$disk.sizeBytes * 100.0
+        $level = $null
+        if ($freePercent -lt $script:HistoryCritFreePercent) {
+            $level = "crit"
+        } elseif ($freePercent -lt
+                $script:HistoryWarnFreePercent) {
+            $level = "warn"
+        }
+        if (-not $level) { continue }
+        $label = $null
+        if (@($disk.letters).Count -gt 0) {
+            $label = (@($disk.letters) -join "/") + ":"
+        } else {
+            $label = "ディスク" + $disk.diskNumber
+        }
+        $message = ("{0} の空き容量が {1}%（{2} GB）です" -f
+            $label, [Math]::Round($freePercent, 1),
+            [Math]::Round([double]$disk.freeBytes / 1e9, 1))
+        [void]$alerts.Add([ordered]@{
+            drive   = $label
+            level   = $level
+            message = $message
+        })
+    }
+    return @($alerts.ToArray())
+}
+
+function Load-HistoryCache {
+    $records = New-Object System.Collections.ArrayList
+    try {
+        $path = Join-Path (Get-DataDir) "history.jsonl"
+        if (Test-Path -LiteralPath $path) {
+            foreach ($line in [System.IO.File]::ReadAllLines($path,
+                    [System.Text.Encoding]::UTF8)) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                try {
+                    [void]$records.Add(($line | ConvertFrom-Json))
+                } catch { continue }
+            }
+        }
+    } catch { }
+    $script:SharedState.HistoryRecords = @($records.ToArray())
+    $script:SharedState.HistoryState.Count = $records.Count
+}
+
+function Invoke-HistoryLoop {
+    try {
+        [System.Threading.Thread]::CurrentThread.Priority =
+            [System.Threading.ThreadPriority]::BelowNormal
+    } catch { }
+    Load-HistoryCache
+    $lastPruneUtc = [DateTime]::MinValue
+    $nextRecordUtc = [DateTime]::UtcNow
+    while (-not $script:SharedState.Stop) {
+        if ([DateTime]::UtcNow -ge $nextRecordUtc) {
+            $summary = $script:SharedState.DiskSummary
+            if ($summary -and @($summary).Count -gt 0) {
+                try {
+                    $nowText = (Get-Date).ToString("o")
+                    $newRecords = New-Object `
+                        System.Collections.ArrayList
+                    $lines = New-Object System.Collections.ArrayList
+                    foreach ($disk in @($summary)) {
+                        $record = [ordered]@{
+                            t              = $nowText
+                            letter         = $disk.letter
+                            freeBytes      = $disk.freeBytes
+                            totalBytes     = $disk.totalBytes
+                            freePercent    = $disk.freePercent
+                            temperatureC   = $disk.temperatureC
+                            wearPercent    = $disk.wearPercent
+                            health         = $disk.health
+                            powerOnHours   = $disk.powerOnHours
+                        }
+                        [void]$newRecords.Add($record)
+                        [void]$lines.Add(($record |
+                            ConvertTo-Json -Depth 4 -Compress))
+                    }
+                    $path = Join-Path (Get-DataDir) "history.jsonl"
+                    [System.IO.File]::AppendAllText($path,
+                        ((@($lines.ToArray()) -join "`n") + "`n"),
+                        (New-Object System.Text.UTF8Encoding($false)))
+                    $all = New-Object System.Collections.ArrayList
+                    foreach ($record in
+                            @($script:SharedState.HistoryRecords)) {
+                        [void]$all.Add($record)
+                    }
+                    foreach ($record in $newRecords) {
+                        [void]$all.Add($record)
+                    }
+                    # Prune to 90 days at most once a day.
+                    if (([DateTime]::UtcNow -
+                            $lastPruneUtc).TotalDays -ge 1) {
+                        $lastPruneUtc = [DateTime]::UtcNow
+                        $cutoff = (Get-Date).AddDays(-90)
+                        $kept = New-Object `
+                            System.Collections.ArrayList
+                        foreach ($record in $all) {
+                            $recordTime = $null
+                            try {
+                                $recordTime = [DateTime]$record.t
+                            } catch { }
+                            if ($recordTime -and
+                                $recordTime -ge $cutoff) {
+                                [void]$kept.Add($record)
+                            }
+                        }
+                        if ($kept.Count -lt $all.Count) {
+                            $tempPath = $path + ".tmp"
+                            $keptLines = @($kept.ToArray() |
+                                ForEach-Object {
+                                    $_ | ConvertTo-Json -Depth 4 `
+                                        -Compress })
+                            [System.IO.File]::WriteAllText(
+                                $tempPath,
+                                ((@($keptLines) -join "`n") + "`n"),
+                                (New-Object `
+                                    System.Text.UTF8Encoding($false)))
+                            Move-Item -LiteralPath $tempPath `
+                                -Destination $path -Force
+                            $all = $kept
+                        }
+                    }
+                    $script:SharedState.HistoryRecords =
+                        @($all.ToArray())
+                    $script:SharedState.HistoryState.Count =
+                        $all.Count
+                    $script:SharedState.HistoryState.LastRecordUtc =
+                        [DateTime]::UtcNow
+                    $script:SharedState.HistoryState.Error = $null
+                    $nextRecordUtc =
+                        [DateTime]::UtcNow.AddHours(1)
+                } catch {
+                    $script:SharedState.HistoryState.Error =
+                        $_.Exception.Message
+                    try {
+                        Write-Host ("[history] 記録に失敗: {0}" -f
+                            $_.Exception.Message) `
+                            -ForegroundColor Yellow
+                    } catch { }
+                    $nextRecordUtc =
+                        [DateTime]::UtcNow.AddMinutes(5)
+                }
+            } else {
+                # Collector has not published a summary yet.
+                $nextRecordUtc = [DateTime]::UtcNow.AddSeconds(10)
+            }
+        }
+        $slept = 0
+        while ($slept -lt 1000 -and
+               -not $script:SharedState.Stop) {
+            Start-Sleep -Milliseconds 100
+            $slept += 100
+        }
+    }
+}
+
+function Get-HistoryResponseObject {
+    param([int]$Days)
+    if ($Days -lt 1) { $Days = 1 }
+    if ($Days -gt 90) { $Days = 90 }
+    $cutoff = (Get-Date).AddDays(-$Days)
+    $records = New-Object System.Collections.ArrayList
+    foreach ($record in @($script:SharedState.HistoryRecords)) {
+        $recordTime = $null
+        try { $recordTime = [DateTime]$record.t } catch { }
+        if ($recordTime -and $recordTime -ge $cutoff) {
+            [void]$records.Add($record)
+        }
+    }
+    return [ordered]@{
+        thresholds = [ordered]@{
+            warnFreePercent = $script:HistoryWarnFreePercent
+            critFreePercent = $script:HistoryCritFreePercent
+        }
+        records = @($records.ToArray())
+    }
+}
+
+if ($CimWorker) {
+    Invoke-CimWorkerLoop -Section $CimSection
+    return
+}
+
+if ($DiskMapWorker) {
+    Invoke-DiskMapScan -Drive $DiskMapDrive
+    return
+}
+
+if ($SearchIndexWorker) {
+    Invoke-SearchIndexLoop
+    return
+}
+
+if ($HistoryWorker) {
+    Invoke-HistoryLoop
+    return
 }
 
 if ($RefreshWorker) {
@@ -4742,7 +6628,7 @@ code { background: #eee; padding: 0.1em 0.4em; border-radius: 4px; }
 </head>
 <body>
 <h1>Aoi PC Monitor Agent</h1>
-<p>ローカル監視エージェントは動作中です（読み取り専用、127.0.0.1のみ）。</p>
+<p>ローカル監視エージェントは動作中です（PC本体へは読み取り専用、127.0.0.1のみ）。</p>
 <ul>
 <li>バージョン: $AgentVersion</li>
 <li>ポート: $Port</li>
@@ -4750,6 +6636,10 @@ code { background: #eee; padding: 0.1em 0.4em; border-radius: 4px; }
 <li>稼働時間: 約 $uptimeMinutes 分</li>
 <li>メトリクスAPI: <code>/api/metrics</code></li>
 <li>ヘルスチェック: <code>/api/health</code></li>
+<li>ディスク使用量ツリーマップ: <code>/api/diskmap?drive=D</code>（走査開始は <code>&amp;scan=1</code>）</li>
+<li>ファイル検索: <code>/api/search?q=文字列</code> / 状態: <code>/api/search/status</code> / 再構築: <code>/api/search/reindex</code></li>
+<li>ストレージ履歴: <code>/api/history?days=30</code></li>
+<li>キャッシュ・履歴はスクリプト横の <code>data</code> フォルダに保存されます</li>
 <li>収集方式: 背景収集（$($script:IntervalMs)ms周期、応答は最新スナップショットを即返します）。重い項目は別スレッドで更新し、収集周期では前回値を返します</li>
 </ul>
 <p><a href="https://aoi-avent.github.io/">スタートページを開く</a>（PCモニターはそちらで表示します）</p>
@@ -4805,6 +6695,7 @@ function Start-Refresher {
     # enclosure) cannot block every other refresh. If this fails, the
     # collector falls back to inline (synchronous) cache production.
     if ([string]::IsNullOrEmpty($PSCommandPath)) { return }
+    $script:RefresherLastStart = Get-Date
     try {
         for ($i = 0; $i -lt 2; $i++) {
             [void]$script:RefresherWorkers.Add((Start-RefresherWorker))
@@ -4823,7 +6714,17 @@ function Test-RefresherAlive {
     # Watchdog, checked on each request. Dead workers are restarted
     # (throttled); queued/pending jobs are dropped so they re-enqueue
     # cleanly against the new worker.
-    if (-not $script:RefreshState.Available) { return }
+    if (-not $script:RefreshState.Available) {
+        # v1.8.0: the collector queues jobs and serves last
+        # values instead of running producers inline, so retry
+        # starting the workers periodically.
+        if ($PSCommandPath -and
+            ((Get-Date) - $script:RefresherLastStart).TotalSeconds -gt 30) {
+            $script:RefresherLastStart = Get-Date
+            Start-Refresher
+        }
+        return
+    }
     # Hung-worker watchdog (v1.6.1): workers can report "Running"
     # forever inside a stuck producer. If jobs have been pending
     # 60s+ with no completion at all in 60s, abandon both workers
@@ -4947,11 +6848,16 @@ $script:FastReaderRunspace = $null
 $script:FastReaderAsync = $null
 $script:FastReaderLastStart = [DateTime]::MinValue
 $script:FastReaderLastRestart = [DateTime]::MinValue
+$script:FastReaderConsecutiveRestarts = 0
+$script:FastReaderRestartPending = $false
+$script:FastReaderRestartDueUtc = [DateTime]::MinValue
+$script:FastReaderStartAttemptUtc = [DateTime]::MinValue
 
 function Start-FastReader {
     # Dedicated PerformanceCounter reader runspace (v1.7.2).
     # If it cannot start, FastReaderAvailable=$false and the
     # collector falls back to the legacy inline fast path.
+    $script:FastReaderStartAttemptUtc = [DateTime]::UtcNow
     if ([string]::IsNullOrEmpty($PSCommandPath)) {
         $script:SharedState.FastReaderAvailable = $false
         return
@@ -5007,18 +6913,51 @@ function Restart-FastReader {
 }
 
 function Test-FastReaderAlive {
-    # Fast-reader watchdog (v1.7.2), checked on each request and
-    # in the 1s listener slices. A breadcrumb older than its
-    # phase threshold means the reader is blocked inside that
-    # section/counter: disable ONLY that section (3 min, doubling
-    # per strike to 30 min; the reader retries it afterwards),
-    # record the breadcrumb, and restart the reader so the other
-    # sections keep running fast. The collector has been covering
-    # the section via CIM since its rows went stale, so snapshots
-    # never stall while this happens.
-    if ($script:SharedState.FastReaderAvailable -ne $true) { return }
-    if (-not $script:FastReaderPowerShell) { return }
+    # Fast-reader watchdog (v1.7.2, hardened in v1.8.0), checked
+    # on each request and in the 1s listener slices. A breadcrumb
+    # older than its phase threshold means the reader is blocked
+    # inside that section/counter: disable ONLY that section
+    # (3 min, doubling per strike to 30 min; the reader retries
+    # it afterwards) and restart the reader so the other
+    # sections keep running fast. Restarts use exponential
+    # backoff (2s doubling to 60s) so a reader that dies
+    # immediately cannot churn-loop -- the v1.7.2 console showed
+    # repeated restarts with no reason recorded. Death reasons
+    # go to the console and /api/health fastReaderLastError.
+    # The CIM section workers cover every section meanwhile, so
+    # snapshots never stall while this happens.
+    if ($script:SharedState.Stop) { return }
     $now = [DateTime]::UtcNow
+    if ($script:FastReaderRestartPending) {
+        if ($now -ge $script:FastReaderRestartDueUtc) {
+            $script:FastReaderRestartPending = $false
+            Restart-FastReader
+        }
+        return
+    }
+    if ($script:SharedState.FastReaderAvailable -ne $true) {
+        # Retry starting the reader at most once a minute; the
+        # CIM workers cover all sections in the meantime (the
+        # collector no longer reads counters inline).
+        if ($PSCommandPath -and
+            ($now - $script:FastReaderStartAttemptUtc).TotalSeconds -gt 60) {
+            Start-FastReader
+        }
+        return
+    }
+    if (-not $script:FastReaderPowerShell) { return }
+    $heartbeatAgeSec = $null
+    if ($script:SharedState.FastReaderHeartbeatUtc) {
+        $heartbeatAgeSec = ($now -
+            [DateTime]$script:SharedState.FastReaderHeartbeatUtc
+            ).TotalSeconds
+    }
+    # Stable again: earn the backoff back.
+    if ($script:FastReaderConsecutiveRestarts -gt 0 -and
+        $null -ne $heartbeatAgeSec -and $heartbeatAgeSec -lt 2 -and
+        ((Get-Date) - $script:FastReaderLastStart).TotalSeconds -gt 60) {
+        $script:FastReaderConsecutiveRestarts = 0
+    }
     $breadcrumb = $script:SharedState.FastBreadcrumb
     $hangSection = $null
     $hangAgeSec = $null
@@ -5033,33 +6972,36 @@ function Test-FastReaderAlive {
             $hangAgeSec = $ageSec
         }
     }
-    $heartbeatAgeSec = $null
-    if ($script:SharedState.FastReaderHeartbeatUtc) {
-        $heartbeatAgeSec = ($now -
-            [DateTime]$script:SharedState.FastReaderHeartbeatUtc
-            ).TotalSeconds
-    }
     $readerDead = $false
+    $deadReason = $null
     try {
         $state = $script:FastReaderPowerShell.InvocationStateInfo.State
         if ($state -ne "Running" -and $state -ne "NotStarted") {
             $readerDead = $true
+            $reasonObject =
+                $script:FastReaderPowerShell.InvocationStateInfo.Reason
+            if ($reasonObject) {
+                $deadReason = $reasonObject.Message
+            }
         }
     } catch { }
-    $heartbeatHung = (-not $hangSection -and
+    # A stale heartbeat with a FRESH breadcrumb means the reader
+    # is legitimately busy (e.g. resolving categories); only a
+    # stale heartbeat with no breadcrumb counts as hung. The
+    # v1.7.2 check restarted the reader in that busy state.
+    $heartbeatHung = (-not $hangSection -and -not $breadcrumb -and
         $null -ne $heartbeatAgeSec -and $heartbeatAgeSec -gt 10 -and
         ((Get-Date) - $script:FastReaderLastStart).TotalSeconds -gt 15)
     if (-not $hangSection -and -not $readerDead -and
         -not $heartbeatHung) {
         return
     }
-    # Throttle restarts so a reader that hangs immediately on a
-    # different section still gets identified one section at a
-    # time instead of churn-looping.
-    if (((Get-Date) - $script:FastReaderLastRestart).TotalSeconds -lt 8 -and
-        $script:FastReaderLastRestart -ne [DateTime]::MinValue) {
-        return
-    }
+    $backoff = Get-BackoffSeconds `
+        -Consecutive $script:FastReaderConsecutiveRestarts
+    $script:FastReaderConsecutiveRestarts =
+        [int]$script:FastReaderConsecutiveRestarts + 1
+    $script:FastReaderRestartPending = $true
+    $script:FastReaderRestartDueUtc = $now.AddSeconds($backoff)
     if ($hangSection) {
         $phase = [string]$breadcrumb.Phase
         $counter = [string]$breadcrumb.Counter
@@ -5086,23 +7028,49 @@ function Test-FastReaderAlive {
         }
         Write-Host ("[fastpath] 高速取得が停止しました: " +
             "{0}（{1} / {2}、約{3}秒）。このセクションだけ" +
-            "約{4}分間CIM取得に切り替え、リーダーを再起動します。" -f
+            "約{4}分間CIM取得に切り替え、リーダーを約{5}秒後に" +
+            "再起動します。" -f
             $hangSection, $phase, $counter,
-            [Math]::Round($hangAgeSec), $disableMin) `
+            [Math]::Round($hangAgeSec), $disableMin, $backoff) `
             -ForegroundColor Yellow
-        # Drop the stale rows so the collector does not keep
-        # serving them as fresh after the restart.
         try {
             if ($script:SharedState.FastRows.ContainsKey($hangSection)) {
                 $script:SharedState.FastRows.Remove($hangSection)
             }
         } catch { }
-    } else {
+    } elseif ($readerDead) {
+        if (-not $deadReason -and
+            $script:SharedState.FastReaderLastError) {
+            $deadReason =
+                [string]$script:SharedState.FastReaderLastError.message
+        }
+        if ($deadReason) {
+            $script:SharedState.FastReaderLastError = [ordered]@{
+                message = $deadReason
+                atUtc   = $now.ToString("o")
+            }
+        }
         Write-Host ("[fastpath] 高速リーダーが停止していたため" +
-            "再起動します。") -ForegroundColor Yellow
+            "約{0}秒後に再起動します。理由: {1}" -f $backoff,
+            $(if ($deadReason) { $deadReason } else { "不明" })) `
+            -ForegroundColor Yellow
+    } else {
+        Write-Host ("[fastpath] 高速リーダーの応答がないため" +
+            "約{0}秒後に再起動します。" -f $backoff) `
+            -ForegroundColor Yellow
     }
     $script:SharedState.FastBreadcrumb = $null
-    Restart-FastReader
+    # Abandon now; the replacement starts after the backoff.
+    if ($script:FastReaderPowerShell) {
+        try {
+            [void]$script:FastReaderPowerShell.BeginStop($null, $null)
+        } catch { }
+    }
+    $script:FastReaderPowerShell = $null
+    $script:FastReaderRunspace = $null
+    $script:FastReaderLastRestart = Get-Date
+    $script:SharedState.FastReaderRestarts =
+        [int]$script:SharedState.FastReaderRestarts + 1
 }
 
 function Stop-FastReader {
@@ -5112,6 +7080,396 @@ function Stop-FastReader {
             [void]$script:FastReaderPowerShell.BeginStop($null, $null)
         } catch { }
     }
+}
+
+# ------------------------------------------- v1.8.0 worker management
+# Main-process side of the CIM section workers, disk map scans,
+# search index worker and history recorder. All restarts abandon
+# the old runspace with BeginStop (never awaited) and use
+# exponential backoff capped at 60s, so a repeatedly dying or
+# hanging worker cannot churn-loop.
+
+function New-AgentWorker {
+    param([string]$Arguments)
+    if ([string]::IsNullOrEmpty($PSCommandPath)) { return $null }
+    $runspace = [runspacefactory]::CreateRunspace()
+    $runspace.Open()
+    $runspace.SessionStateProxy.SetVariable(
+        "CollectorSharedState", $script:SharedState)
+    $runspace.SessionStateProxy.SetVariable(
+        "RefreshSharedState", $script:RefreshState)
+    $worker = [powershell]::Create()
+    $worker.Runspace = $runspace
+    $escapedPath = $PSCommandPath -replace "'", "''"
+    [void]$worker.AddScript(
+        "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; " +
+        "& '$escapedPath' -Port $Port -IntervalMs $script:IntervalMs " +
+        $Arguments)
+    $async = $worker.BeginInvoke()
+    return @{
+        PowerShell = $worker; Runspace = $runspace; Async = $async
+        StartedUtc = [DateTime]::UtcNow
+    }
+}
+
+function Get-BackoffSeconds {
+    param([int]$Consecutive)
+    return [Math]::Min(60, [Math]::Pow(2, $Consecutive + 1))
+}
+
+$script:CimWorkers = @{}
+$script:CimRestartState = @{}
+
+function Start-CimWorker {
+    param([string]$Section)
+    try {
+        $generation = 1
+        if ($script:SharedState.CimGeneration.ContainsKey($Section)) {
+            $generation = [int]$script:SharedState.CimGeneration[$Section] + 1
+        }
+        $script:SharedState.CimGeneration[$Section] = $generation
+        $entry = New-AgentWorker -Arguments (
+            "-CimWorker -CimSection $Section " +
+            "-CimGeneration $generation")
+        if ($entry) { $script:CimWorkers[$Section] = $entry }
+    } catch {
+        Write-Host ("[cim] {0} ワーカーを開始できませんでした: {1}" -f
+            $Section, $_.Exception.Message) -ForegroundColor Yellow
+    }
+}
+
+function Start-CimWorkers {
+    foreach ($section in @("cpu", "memory", "network", "disk",
+            "system")) {
+        $script:CimRestartState[$section] = @{
+            Consecutive = 0; Pending = $false
+            DueUtc = [DateTime]::MinValue
+        }
+        Start-CimWorker -Section $section
+    }
+}
+
+function Test-CimWorkersAlive {
+    $now = [DateTime]::UtcNow
+    foreach ($section in @("cpu", "memory", "network", "disk",
+            "system")) {
+        $restart = $script:CimRestartState[$section]
+        if (-not $restart) { continue }
+        if ($restart.Pending) {
+            if ($now -ge $restart.DueUtc) {
+                $restart.Pending = $false
+                Start-CimWorker -Section $section
+            }
+            continue
+        }
+        $entry = $script:CimWorkers[$section]
+        if (-not $entry) {
+            if ($PSCommandPath) { Start-CimWorker -Section $section }
+            continue
+        }
+        $status = $null
+        try {
+            if ($script:SharedState.CimStatus.ContainsKey($section)) {
+                $status = $script:SharedState.CimStatus[$section]
+            }
+        } catch { }
+        # Stable again: earn the backoff back.
+        if ($restart.Consecutive -gt 0 -and $status -and
+            $status.LastFetchUtc -and
+            ($now - [DateTime]$status.LastFetchUtc).TotalSeconds -lt 10 -and
+            ($now - $entry.StartedUtc).TotalSeconds -gt 60) {
+            $restart.Consecutive = 0
+        }
+        $dead = $false
+        try {
+            $state = $entry.PowerShell.InvocationStateInfo.State
+            if ($state -ne "Running" -and $state -ne "NotStarted") {
+                $dead = $true
+            }
+        } catch { }
+        $inFlightSec = $null
+        if ($status -and $status.InFlightSinceUtc) {
+            $inFlightSec = ($now -
+                [DateTime]$status.InFlightSinceUtc).TotalSeconds
+        }
+        $hung = ($null -ne $inFlightSec -and $inFlightSec -gt 20)
+        if (-not $dead -and -not $hung) { continue }
+        $backoff = Get-BackoffSeconds -Consecutive $restart.Consecutive
+        $restart.Consecutive = [int]$restart.Consecutive + 1
+        $restart.Pending = $true
+        $restart.DueUtc = $now.AddSeconds($backoff)
+        if ($hung) {
+            Write-Host ("[cim] {0} のCIM取得が約{1}秒固まっている" +
+                "ため、ワーカーを放棄して約{2}秒後に再起動します。" +
+                "その項目は前回値を表示中です。" -f $section,
+                [Math]::Round($inFlightSec), $backoff) `
+                -ForegroundColor Yellow
+        } else {
+            $reason = $null
+            try {
+                $reasonObject =
+                    $entry.PowerShell.InvocationStateInfo.Reason
+                if ($reasonObject) { $reason = $reasonObject.Message }
+            } catch { }
+            Write-Host ("[cim] {0} ワーカーが停止しました" +
+                "（約{1}秒後に再起動）: {2}" -f $section, $backoff,
+                $reason) -ForegroundColor Yellow
+        }
+        try {
+            [void]$entry.PowerShell.BeginStop($null, $null)
+        } catch { }
+        $script:CimWorkers.Remove($section)
+    }
+}
+
+function Stop-CimWorkers {
+    foreach ($section in @($script:CimWorkers.Keys)) {
+        try {
+            [void]$script:CimWorkers[$section].PowerShell.BeginStop(
+                $null, $null)
+        } catch { }
+    }
+    $script:CimWorkers.Clear()
+}
+
+$script:DiskMapWorkers = @{}
+
+function Start-DiskMapScan {
+    param([string]$Drive)
+    $letter = $Drive.ToUpperInvariant()
+    $entry = $null
+    if ($script:SharedState.DiskMaps.ContainsKey($letter)) {
+        $entry = $script:SharedState.DiskMaps[$letter]
+    }
+    if ($entry -and $entry.State -eq "scanning") { return $false }
+    $generation = 1
+    if ($entry -and $entry.Generation) {
+        $generation = [int]$entry.Generation + 1
+    }
+    if (-not $entry) {
+        $entry = @{
+            State = "idle"; Progress = $null; ScannedAt = $null
+            TotalBytes = $null; FreeBytes = $null
+            SkippedDirs = 0; Error = $null; Tree = $null
+            Json = $null; Generation = 0
+            HeartbeatUtc = [DateTime]::UtcNow
+        }
+        $script:SharedState.DiskMaps[$letter] = $entry
+    }
+    $entry.Generation = $generation
+    $entry.State = "scanning"
+    $entry.Error = $null
+    $entry.Progress = [ordered]@{
+        files = 0; dirs = 0; bytes = 0; currentPath = $null
+    }
+    $entry.HeartbeatUtc = [DateTime]::UtcNow
+    try {
+        $worker = New-AgentWorker -Arguments (
+            "-DiskMapWorker -DiskMapDrive $letter " +
+            "-DiskMapGeneration $generation")
+        if (-not $worker) { throw "ワーカーを開始できません" }
+        $script:DiskMapWorkers[$letter] = $worker
+        return $true
+    } catch {
+        $entry.State = "error"
+        $entry.Error = $_.Exception.Message
+        return $false
+    }
+}
+
+function Test-DiskMapWorkersAlive {
+    $now = [DateTime]::UtcNow
+    foreach ($letter in @($script:DiskMapWorkers.Keys)) {
+        $worker = $script:DiskMapWorkers[$letter]
+        $entry = $null
+        if ($script:SharedState.DiskMaps.ContainsKey($letter)) {
+            $entry = $script:SharedState.DiskMaps[$letter]
+        }
+        $dead = $false
+        try {
+            $state = $worker.PowerShell.InvocationStateInfo.State
+            if ($state -ne "Running" -and $state -ne "NotStarted") {
+                $dead = $true
+            }
+        } catch { }
+        if ($dead) {
+            if ($entry -and $entry.State -eq "scanning") {
+                $entry.State = "error"
+                $entry.Error = "走査ワーカーが停止しました。"
+            }
+            $script:DiskMapWorkers.Remove($letter)
+            continue
+        }
+        if ($entry -and $entry.State -eq "scanning" -and
+            $entry.HeartbeatUtc -and
+            ($now - [DateTime]$entry.HeartbeatUtc).TotalSeconds -gt 120) {
+            Write-Host ("[diskmap] {0}: 走査の進捗が120秒以上" +
+                "止まっているため放棄します。" -f $letter) `
+                -ForegroundColor Yellow
+            try {
+                [void]$worker.PowerShell.BeginStop($null, $null)
+            } catch { }
+            $entry.State = "error"
+            $entry.Error = "走査が停止したため放棄しました。" +
+                "再走査できます。"
+            $entry.Generation = [int]$entry.Generation + 1
+            $script:DiskMapWorkers.Remove($letter)
+        }
+    }
+}
+
+function Stop-DiskMapWorkers {
+    foreach ($letter in @($script:DiskMapWorkers.Keys)) {
+        try {
+            [void]$script:DiskMapWorkers[$letter].PowerShell.BeginStop(
+                $null, $null)
+        } catch { }
+    }
+    $script:DiskMapWorkers.Clear()
+}
+
+$script:SearchWorker = $null
+$script:SearchRestartState = @{
+    Consecutive = 0; Pending = $false
+    DueUtc = [DateTime]::MinValue
+}
+
+function Start-SearchIndexWorker {
+    try {
+        $generation = [int]$script:SharedState.SearchIndexGeneration + 1
+        $script:SharedState.SearchIndexGeneration = $generation
+        $script:SearchWorker = New-AgentWorker -Arguments (
+            "-SearchIndexWorker " +
+            "-SearchIndexGeneration $generation")
+    } catch {
+        Write-Host ("[search] ワーカーを開始できませんでした: {0}" -f
+            $_.Exception.Message) -ForegroundColor Yellow
+    }
+}
+
+function Test-SearchIndexWorkerAlive {
+    $now = [DateTime]::UtcNow
+    $restart = $script:SearchRestartState
+    if ($restart.Pending) {
+        if ($now -ge $restart.DueUtc) {
+            $restart.Pending = $false
+            Start-SearchIndexWorker
+        }
+        return
+    }
+    if (-not $script:SearchWorker) {
+        if ($PSCommandPath) { Start-SearchIndexWorker }
+        return
+    }
+    $dead = $false
+    try {
+        $state = $script:SearchWorker.PowerShell.InvocationStateInfo.State
+        if ($state -ne "Running" -and $state -ne "NotStarted") {
+            $dead = $true
+        }
+    } catch { }
+    $searchState = $script:SharedState.SearchState
+    $hung = ($searchState.State -eq "indexing" -and
+        $searchState.HeartbeatUtc -and
+        ($now - [DateTime]$searchState.HeartbeatUtc).TotalSeconds -gt 180)
+    if (-not $dead -and -not $hung) {
+        if ($restart.Consecutive -gt 0 -and
+            ($now - $script:SearchWorker.StartedUtc).TotalSeconds -gt 120) {
+            $restart.Consecutive = 0
+        }
+        return
+    }
+    $backoff = Get-BackoffSeconds -Consecutive $restart.Consecutive
+    $restart.Consecutive = [int]$restart.Consecutive + 1
+    $restart.Pending = $true
+    $restart.DueUtc = $now.AddSeconds($backoff)
+    Write-Host ("[search] インデックスワーカーを放棄して" +
+        "約{0}秒後に再起動します。" -f $backoff) `
+        -ForegroundColor Yellow
+    try {
+        [void]$script:SearchWorker.PowerShell.BeginStop($null, $null)
+    } catch { }
+    $script:SearchWorker = $null
+    if ($hung) { $searchState.ReindexRequested = $true }
+}
+
+function Stop-SearchIndexWorker {
+    if ($script:SearchWorker) {
+        try {
+            [void]$script:SearchWorker.PowerShell.BeginStop(
+                $null, $null)
+        } catch { }
+        $script:SearchWorker = $null
+    }
+}
+
+$script:HistoryWorkerEntry = $null
+$script:HistoryWorkerLastStart = [DateTime]::MinValue
+
+function Start-HistoryWorker {
+    try {
+        $script:HistoryWorkerEntry = New-AgentWorker `
+            -Arguments "-HistoryWorker"
+        $script:HistoryWorkerLastStart = [DateTime]::UtcNow
+    } catch {
+        Write-Host ("[history] ワーカーを開始できませんでした: {0}" -f
+            $_.Exception.Message) -ForegroundColor Yellow
+    }
+}
+
+function Test-HistoryWorkerAlive {
+    if (-not $script:HistoryWorkerEntry) {
+        if ($PSCommandPath -and
+            ([DateTime]::UtcNow -
+                $script:HistoryWorkerLastStart).TotalSeconds -gt 30) {
+            Start-HistoryWorker
+        }
+        return
+    }
+    $dead = $false
+    try {
+        $state = $script:HistoryWorkerEntry.PowerShell.`
+            InvocationStateInfo.State
+        if ($state -ne "Running" -and $state -ne "NotStarted") {
+            $dead = $true
+        }
+    } catch { }
+    if ($dead -and
+        ([DateTime]::UtcNow -
+            $script:HistoryWorkerLastStart).TotalSeconds -gt 30) {
+        Write-Host "[history] ワーカーが停止したため再起動します。" `
+            -ForegroundColor Yellow
+        $script:HistoryWorkerEntry = $null
+        Start-HistoryWorker
+    }
+}
+
+function Stop-HistoryWorker {
+    if ($script:HistoryWorkerEntry) {
+        try {
+            [void]$script:HistoryWorkerEntry.PowerShell.BeginStop(
+                $null, $null)
+        } catch { }
+        $script:HistoryWorkerEntry = $null
+    }
+}
+
+function Get-QueryParam {
+    param([string]$Query, [string]$Name)
+    if ([string]::IsNullOrEmpty($Query)) { return $null }
+    $text = $Query.TrimStart("?")
+    foreach ($pair in ($text -split "&")) {
+        if (-not $pair) { continue }
+        $parts = $pair -split "=", 2
+        $key = [System.Uri]::UnescapeDataString(
+            ($parts[0] -replace "\+", " "))
+        if ($key -eq $Name) {
+            if ($parts.Count -lt 2) { return "" }
+            return [System.Uri]::UnescapeDataString(
+                ($parts[1] -replace "\+", " "))
+        }
+    }
+    return $null
 }
 
 $script:CollectorPowerShell = $null
@@ -5281,8 +7639,19 @@ Write-Host "  http://127.0.0.1:$Port/  (127.0.0.1のみ、読み取り専用)"
 Write-Host "  収集間隔: $($script:IntervalMs)ms（-IntervalMs で変更可）"
 Write-Host "  スタートページ https://aoi-avent.github.io/ のPCモニターから接続できます。"
 Write-Host "  終了するには Ctrl+C を押してください。"
+if (-not (Initialize-NativeHelper)) {
+    Write-Host ("[search] ネイティブ補助をコンパイルできません" +
+        "でした。検索・インデックス保存はPowerShell実装で" +
+        "動作します（低速になる場合があります）。") `
+        -ForegroundColor Yellow
+}
+Load-DiskMapCache
+Load-HistoryCache
 Start-Refresher
 Start-FastReader
+Start-CimWorkers
+Start-SearchIndexWorker
+Start-HistoryWorker
 Start-Collector
 
 try {
@@ -5296,6 +7665,10 @@ try {
                 Test-CollectorAlive
                 Test-FastReaderAlive
                 Test-RefresherAlive
+                Test-CimWorkersAlive
+                Test-DiskMapWorkersAlive
+                Test-SearchIndexWorkerAlive
+                Test-HistoryWorkerAlive
             }
             $context = $listener.EndGetContext($asyncContext)
         } catch {
@@ -5343,8 +7716,15 @@ try {
                     if (-not $script:CollectorAvailable) {
                         # Synchronous fallback (no script path / runspace
                         # could not start). Correct but may be slow.
+                        # This is the ONLY path where collection runs
+                        # queries inline (v1.8.0).
                         try {
-                            $json = Get-MetricsJson
+                            $script:SyncFallbackMode = $true
+                            try {
+                                $json = Get-MetricsJson
+                            } finally {
+                                $script:SyncFallbackMode = $false
+                            }
                             $json = $json.Replace(
                                 '"snapshotAgeMs":"__SNAPSHOT_AGE_MS__"',
                                 '"snapshotAgeMs":0')
@@ -5394,6 +7774,10 @@ try {
                     Test-CollectorAlive
                     Test-FastReaderAlive
                     Test-RefresherAlive
+                    Test-CimWorkersAlive
+                    Test-DiskMapWorkersAlive
+                    Test-SearchIndexWorkerAlive
+                    Test-HistoryWorkerAlive
                     $heartbeatAgeMs = $null
                     if ($script:SharedState.CollectorHeartbeatUtc) {
                         $heartbeatAgeMs = [long][Math]::Max(0,
@@ -5460,11 +7844,194 @@ try {
                                 }
                             }) -join "; ")
                         lastFastHang = $script:SharedState.LastFastHang
+                        fastReaderLastError = $script:SharedState.FastReaderLastError
+                        nativeAvailable = $script:SharedState.NativeAvailable
+                        volatileAgeMs = [ordered]@{
+                            cpu = $(if ($script:SharedState.Volatile.ContainsKey("cpu")) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.Volatile["cpu"].ReadUtc).TotalMilliseconds) } else { $null })
+                            memory = $(if ($script:SharedState.Volatile.ContainsKey("memory")) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.Volatile["memory"].ReadUtc).TotalMilliseconds) } else { $null })
+                            network = $(if ($script:SharedState.Volatile.ContainsKey("network")) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.Volatile["network"].ReadUtc).TotalMilliseconds) } else { $null })
+                            disk = $(if ($script:SharedState.Volatile.ContainsKey("diskFormatted")) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.Volatile["diskFormatted"].ReadUtc).TotalMilliseconds) } else { $null })
+                            system = $(if ($script:SharedState.Volatile.ContainsKey("system")) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.Volatile["system"].ReadUtc).TotalMilliseconds) } else { $null })
+                        }
+                        cimStatus = $(@(
+                            foreach ($sectionName in @("cpu", "memory", "network", "disk", "system")) {
+                                $cimEntry = $null
+                                if ($script:SharedState.CimStatus.ContainsKey($sectionName)) {
+                                    $cimEntry = $script:SharedState.CimStatus[$sectionName]
+                                }
+                                if ($cimEntry) {
+                                    "{0}: streak={1} lastFetchAgeMs={2} inFlightAgeMs={3} error={4}" -f $sectionName, $cimEntry.ErrorStreak, $(if ($cimEntry.LastFetchUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.LastFetchUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.InFlightSinceUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.InFlightSinceUtc).TotalMilliseconds) } else { "null" }), $cimEntry.Error
+                                } else {
+                                    "{0}: (未開始)" -f $sectionName
+                                }
+                            }) -join "; ")
+                        search = Get-SearchStatusObject
+                        diskMaps = $(@(
+                            foreach ($driveLetter in @($script:SharedState.DiskMaps.Keys | Sort-Object)) {
+                                "{0}={1}" -f $driveLetter, $script:SharedState.DiskMaps[$driveLetter].State
+                            }) -join "; ")
+                        history = [ordered]@{
+                            count = [int]$script:SharedState.HistoryState.Count
+                            lastRecordUtc = $(if ($script:SharedState.HistoryState.LastRecordUtc) { ([DateTime]$script:SharedState.HistoryState.LastRecordUtc).ToString("o") } else { $null })
+                            error = $script:SharedState.HistoryState.Error
+                        }
                         watchdogRestarts = [int]$script:SharedState.WatchdogRestarts
                         consecutiveWatchdogRestarts = [int]$script:SharedState.ConsecutiveWatchdogRestarts
                         refresherWorkerRestarts = [int]$script:RefreshState.WorkerRestarts
                         asyncLastCompletedAgeMs = $asyncCompletedAgeMs
                     } | ConvertTo-Json -Depth 4 -Compress
+                    Send-Response -Context $context -StatusCode 200 `
+                        -ContentType "application/json; charset=utf-8" `
+                        -Body $body -Origin $origin
+                }
+                "/api/diskmap" {
+                    Test-DiskMapWorkersAlive
+                    $queryText = $request.Url.Query
+                    $driveParam = Get-QueryParam -Query $queryText `
+                        -Name "drive"
+                    $scanParam = Get-QueryParam -Query $queryText `
+                        -Name "scan"
+                    if (-not $driveParam -or
+                        $driveParam -notmatch "^[A-Za-z]$") {
+                        $body = [ordered]@{
+                            error = "invalid_drive"
+                            message = "drive にはドライブ文字1文字（例: D）を指定してください。"
+                        } | ConvertTo-Json -Depth 4 -Compress
+                        Send-Response -Context $context `
+                            -StatusCode 400 `
+                            -ContentType "application/json; charset=utf-8" `
+                            -Body $body -Origin $origin
+                    } else {
+                        $letter = $driveParam.ToUpperInvariant()
+                        if ($scanParam -eq "1") {
+                            [void](Start-DiskMapScan -Drive $letter)
+                        }
+                        $entry = $null
+                        if ($script:SharedState.DiskMaps.ContainsKey($letter)) {
+                            $entry = $script:SharedState.DiskMaps[$letter]
+                        }
+                        if ($entry -and $entry.State -eq "ready" -and
+                            $entry.Json) {
+                            Send-Response -Context $context `
+                                -StatusCode 200 `
+                                -ContentType "application/json; charset=utf-8" `
+                                -Body ([string]$entry.Json) `
+                                -Origin $origin
+                        } else {
+                            $totalBytes = $null
+                            $freeBytes = $null
+                            $stateName = "idle"
+                            $progress = [ordered]@{
+                                files = 0; dirs = 0; bytes = 0
+                                currentPath = $null
+                            }
+                            $scannedAt = $null
+                            $skippedDirs = 0
+                            $errorText = $null
+                            if ($entry) {
+                                $stateName = [string]$entry.State
+                                if ($entry.Progress) {
+                                    $progress = $entry.Progress
+                                }
+                                $scannedAt = $entry.ScannedAt
+                                $totalBytes = $entry.TotalBytes
+                                $freeBytes = $entry.FreeBytes
+                                $skippedDirs = $entry.SkippedDirs
+                                $errorText = $entry.Error
+                            }
+                            if ($null -eq $totalBytes) {
+                                try {
+                                    $driveInfo = New-Object `
+                                        System.IO.DriveInfo($letter)
+                                    if ($driveInfo.IsReady) {
+                                        $totalBytes =
+                                            [long]$driveInfo.TotalSize
+                                        $freeBytes =
+                                            [long]$driveInfo.TotalFreeSpace
+                                    } elseif ($stateName -eq "idle") {
+                                        $stateName = "error"
+                                        $errorText =
+                                            "ドライブが見つかりません。"
+                                    }
+                                } catch {
+                                    if ($stateName -eq "idle") {
+                                        $stateName = "error"
+                                        $errorText =
+                                            "ドライブが見つかりません。"
+                                    }
+                                }
+                            }
+                            $body = [ordered]@{
+                                drive       = $letter
+                                state       = $stateName
+                                progress    = $progress
+                                scannedAt   = $scannedAt
+                                totalBytes  = $totalBytes
+                                freeBytes   = $freeBytes
+                                skippedDirs = $skippedDirs
+                                error       = $errorText
+                                tree        = $null
+                            } | ConvertTo-Json -Depth 6 -Compress
+                            Send-Response -Context $context `
+                                -StatusCode 200 `
+                                -ContentType "application/json; charset=utf-8" `
+                                -Body $body -Origin $origin
+                        }
+                    }
+                }
+                "/api/search" {
+                    Test-SearchIndexWorkerAlive
+                    $queryText = $request.Url.Query
+                    $searchQuery = Get-QueryParam -Query $queryText `
+                        -Name "q"
+                    if ($null -eq $searchQuery) { $searchQuery = "" }
+                    $limitParam = Get-QueryParam -Query $queryText `
+                        -Name "limit"
+                    $limit = 200
+                    $parsedLimit = ConvertTo-IntOrNull $limitParam
+                    if ($null -ne $parsedLimit) {
+                        $limit = [Math]::Max(1,
+                            [Math]::Min(1000, $parsedLimit))
+                    }
+                    $body = Get-SearchResponse -Query $searchQuery `
+                        -Limit $limit |
+                        ConvertTo-Json -Depth 6 -Compress
+                    Send-Response -Context $context -StatusCode 200 `
+                        -ContentType "application/json; charset=utf-8" `
+                        -Body $body -Origin $origin
+                }
+                "/api/search/status" {
+                    Test-SearchIndexWorkerAlive
+                    $body = Get-SearchStatusObject |
+                        ConvertTo-Json -Depth 6 -Compress
+                    Send-Response -Context $context -StatusCode 200 `
+                        -ContentType "application/json; charset=utf-8" `
+                        -Body $body -Origin $origin
+                }
+                "/api/search/reindex" {
+                    Test-SearchIndexWorkerAlive
+                    $script:SharedState.SearchState.ReindexRequested =
+                        $true
+                    if ($script:SharedState.SearchState.State -ne
+                            "indexing") {
+                        $script:SharedState.SearchState.State =
+                            "indexing"
+                    }
+                    $body = Get-SearchStatusObject |
+                        ConvertTo-Json -Depth 6 -Compress
+                    Send-Response -Context $context -StatusCode 200 `
+                        -ContentType "application/json; charset=utf-8" `
+                        -Body $body -Origin $origin
+                }
+                "/api/history" {
+                    Test-HistoryWorkerAlive
+                    $daysParam = Get-QueryParam `
+                        -Query $request.Url.Query -Name "days"
+                    $days = 30
+                    $parsedDays = ConvertTo-IntOrNull $daysParam
+                    if ($null -ne $parsedDays) { $days = $parsedDays }
+                    $body = Get-HistoryResponseObject -Days $days |
+                        ConvertTo-Json -Depth 6 -Compress
                     Send-Response -Context $context -StatusCode 200 `
                         -ContentType "application/json; charset=utf-8" `
                         -Body $body -Origin $origin
@@ -5498,9 +8065,13 @@ try {
             }
         }
     }
-} finally {
+ } finally {
     Stop-Collector
     Stop-FastReader
+    Stop-CimWorkers
+    Stop-DiskMapWorkers
+    Stop-SearchIndexWorker
+    Stop-HistoryWorker
     Stop-Refresher
     try { $listener.Stop() } catch { }
     try { $listener.Close() } catch { }

@@ -402,6 +402,64 @@ body[data-theme="vista"] .mon-card{background:rgba(255,255,255,.9);border-color:
 .mon-offline code{background:#fff;border:1px solid #d4d0c8;padding:1px 6px;border-radius:3px;font-size:12px;word-break:break-all}
 .mon-settings{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:14px;font-size:12px;color:#555}
 .mon-settings input{font:inherit;font-size:12px;padding:4px 8px;border:1px solid #7f7f7f;background:#fff;min-width:min(340px,80vw)}
+/* ---------- PCモニター 追加ツール（ツリーマップ/検索/推移） ---------- */
+.mon-alerts{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.mon-alert{border:1px solid;border-radius:6px;padding:8px 12px;font-size:13px;font-weight:700;line-height:1.5}
+.mon-alert.warn{background:#fff7d6;border-color:#e8a33d;color:#7a5200}
+.mon-alert.crit{background:#fde3dd;border-color:#c0392b;color:#8a1f10}
+.mon-tool{border:1px solid #d4d0c8;border-radius:7px;background:#fff;padding:11px 13px;margin-top:14px;font-size:12.5px}
+body[data-theme="vista"] .mon-tool{background:rgba(255,255,255,.9);border-color:rgba(140,175,205,.55)}
+.mon-tool h3{margin:0;font-size:13.5px;color:#215dc6}
+body[data-theme="vista"] .mon-tool h3{color:#14425f}
+.tool-bar{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.tool-bar select,.tool-bar input{font:inherit;font-size:12.5px;padding:4px 8px;border:1px solid #7f7f7f;background:#fff}
+.tool-bar input[type="search"]{flex:1;min-width:min(320px,70vw)}
+.tool-status{font-size:11.5px;color:#666;line-height:1.6}
+.tool-status .err{color:#c0392b;font-weight:700}
+.tool-btn[aria-pressed="true"]{background:linear-gradient(180deg,#cfe3ff,#a9c8f5);border-color:#5b83c4;font-weight:700}
+.mon-crumbs{display:flex;gap:4px;flex-wrap:wrap;align-items:center;font-size:12px;margin:4px 0 7px}
+.mon-crumbs button{font:inherit;font-size:12px;cursor:pointer;padding:2px 9px;border:1px solid #aca899;border-radius:3px;background:linear-gradient(180deg,#fdfdf8,#ece9d8)}
+.mon-crumbs button.cur{font-weight:700;border-color:#5b83c4;background:linear-gradient(180deg,#cfe3ff,#a9c8f5)}
+.mon-crumbs .sep{color:#999}
+#monTreemapWrap{position:relative;border:1px solid #aca899;border-radius:4px;overflow:hidden;background:#f4f2e8}
+#monTreemap{display:block;width:100%;height:420px;cursor:pointer}
+#monTmTip{position:absolute;pointer-events:none;display:none;z-index:3;max-width:min(420px,90%);
+  background:rgba(20,24,32,.92);color:#fff;border-radius:4px;padding:6px 9px;font-size:11.5px;line-height:1.55;word-break:break-all}
+.tm-empty{padding:34px 16px;text-align:center;color:#777;line-height:1.8}
+.search-wrap{max-height:380px;overflow:auto;border:1px solid #ddd;border-radius:4px;margin-top:6px}
+.search-wrap table{width:100%;border-collapse:collapse;font-size:12px}
+.search-wrap td,.search-wrap th{padding:4px 7px;border-top:1px dotted #ddd;text-align:right;font-variant-numeric:tabular-nums;vertical-align:top}
+.search-wrap td:first-child,.search-wrap th:first-child{text-align:left}
+.search-wrap th{color:#777;font-size:11px;border-top:none;position:sticky;top:0;background:#fff}
+.search-wrap .spath{display:block;color:#888;font-size:11px;word-break:break-all}
+.copy-btn{font:inherit;font-size:11px;cursor:pointer;padding:1px 8px;border:1px solid #aca899;border-radius:3px;background:linear-gradient(180deg,#fdfdf8,#ece9d8);white-space:nowrap}
+.hist-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:11px;margin-top:8px}
+.hist-card{border:1px solid #e2ded2;border-radius:6px;padding:9px 11px;background:#fffdf6}
+.hist-card h4{margin:0 0 2px;font-size:13px}
+.hist-card .hsub{font-size:11.5px;color:#666;line-height:1.6}
+.hist-card canvas{width:100%;height:84px;display:block;margin-top:5px}
+#monitorWindow.rpg .mon-tool{background:linear-gradient(180deg,rgba(24,36,78,.92),rgba(10,16,40,.95));
+  border:1px solid #c9a227;border-radius:4px;color:#e8e4d2;
+  box-shadow:inset 0 0 0 1px #0a0e1a,inset 0 0 0 2px rgba(201,162,39,.35)}
+#monitorWindow.rpg .mon-tool h3{color:#f3d97b;letter-spacing:.1em}
+#monitorWindow.rpg .tool-status{color:#a9b4d8}
+#monitorWindow.rpg .tool-status .err{color:#ffb3a0}
+#monitorWindow.rpg .tool-bar select,#monitorWindow.rpg .tool-bar input{background:#05070f;border-color:#5a4a14;color:#e8e4d2}
+#monitorWindow.rpg .tool-btn[aria-pressed="true"]{background:linear-gradient(180deg,#7a5c00,#5a3d00);border-color:#f0a500;color:#ffe9a8}
+#monitorWindow.rpg .mon-crumbs button{background:linear-gradient(180deg,#2a3a6e,#141f42);border:1px solid #c9a227;color:#f3d97b;border-radius:2px}
+#monitorWindow.rpg .mon-crumbs button.cur{background:linear-gradient(180deg,#7a5c00,#5a3d00);color:#ffe9a8}
+#monitorWindow.rpg .mon-crumbs .sep{color:#8fa0cc}
+#monitorWindow.rpg #monTreemapWrap{border-color:#c9a227;background:#070b1c}
+#monitorWindow.rpg .tm-empty{color:#a9b4d8}
+#monitorWindow.rpg .search-wrap{border-color:rgba(201,162,39,.5)}
+#monitorWindow.rpg .search-wrap td,#monitorWindow.rpg .search-wrap th{border-top:1px dotted rgba(201,162,39,.35)}
+#monitorWindow.rpg .search-wrap th{background:#101a3d;color:#8fa0cc}
+#monitorWindow.rpg .search-wrap .spath{color:#8fa0cc}
+#monitorWindow.rpg .copy-btn{background:linear-gradient(180deg,#2a3a6e,#141f42);border:1px solid #c9a227;color:#f3d97b;border-radius:2px}
+#monitorWindow.rpg .hist-card{background:rgba(10,16,40,.8);border-color:rgba(201,162,39,.55)}
+#monitorWindow.rpg .hist-card .hsub{color:#a9b4d8}
+#monitorWindow.rpg .mon-alert.warn{background:#5a3d00;border-color:#f0a500;color:#ffe9a8}
+#monitorWindow.rpg .mon-alert.crit{background:#4a1018;border-color:#e04a2e;color:#ffc9c9;box-shadow:0 0 14px rgba(224,74,46,.45)}
 #trayStats{font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
 @media (max-width:900px){
   #monitorWindow{width:calc(100vw - 12px);top:6px;height:calc(100vh - var(--taskbar-h) - 12px)}
@@ -1290,6 +1348,10 @@ function demoData() {
       { hardware: "マザーボード", name: "Voltage #1", type: "Voltage", value: 1.184, unit: "V" },
       { hardware: "KIOXIA-EXCERIA", name: "Temperature", type: "Temperature", value: 36, unit: "°C" } ] },
     battery: null,
+    alerts: [
+      { drive: "E:", level: "crit", message: "E: の空き容量が 46.2 GB（2.5%）しかありません（デモ）" },
+      { drive: "D:", level: "warn", message: "D: の空き容量が 37.9 GB（4.2%）まで減っています（デモ）" }
+    ],
     agent: { version: "demo", port: 17321, startedAt: new Date().toISOString(), collectionMs: 42, warnings: [] }
   };
 }
@@ -1549,6 +1611,694 @@ function detailSection(data, mode) {
   return monDetailHtml;
 }
 
+/* ---------- PCモニター 追加ツール ----------
+   ディスク使用量ツリーマップ / ファイル検索 / 健康状態の推移。
+   renderMonitor は毎回 body を差し替えるため、このセクション群はDOMノードを
+   保持して再利用する（検索入力のIME・canvas・スクロール位置を壊さない）。
+   データ取得はモニター表示中のみ。走査/インデックス構築中だけ1秒ポーリング。 */
+const monTools = {
+  node: null, mode: null, drivesKey: "",
+  diskmap: { drive: null, data: null, path: [], error: null, timer: null, demoTimer: null },
+  search: { q: "", data: null, status: null, error: null, timer: null, debounce: null, seq: 0, demoTimer: null },
+  history: { days: 30, data: null, error: null },
+  tmRects: []
+};
+const agentBase = () => monitorUrl.replace(/\/api\/metrics\/?$/, "").replace(/\/$/, "");
+async function agentGet(path) {
+  const url = agentBase() + path;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    let res;
+    try {
+      res = await fetch(url, { cache: "no-store", signal: ctrl.signal, targetAddressSpace: "local" });
+    } catch (e) {
+      if (e && e.name === "AbortError") throw e;
+      res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+    }
+    if (!res.ok) { const err = new Error("HTTP " + res.status); err.status = res.status; throw err; }
+    return await res.json();
+  } finally { clearTimeout(timer); }
+}
+const toolErrText = (e) => e && e.status === 404
+  ? "この機能にはエージェント v1.8.0 以降が必要です（エージェントを差し替えて再起動してください）。"
+  : "取得に失敗しました（" + esc(e && e.message || e) + "）。";
+
+/* ----- デモ用ダミーデータ ----- */
+function demoNode(name, path, sizeGB, children) {
+  const GB = 1024 ** 3;
+  const kids = children || [];
+  const size = kids.length ? kids.reduce((s, c) => s + c.size, 0) : Math.round(sizeGB * GB);
+  return { name, path, size,
+    files: kids.length ? kids.reduce((s, c) => s + c.files, 0) : Math.max(1, Math.round(sizeGB * 900)),
+    dirs: kids.length ? kids.reduce((s, c) => s + c.dirs + 1, 0) : 0,
+    children: kids.slice().sort((a, b) => b.size - a.size) };
+}
+function demoDiskmap(drive) {
+  const GB = 1024 ** 3;
+  const trees = {
+    C: { total: 237, free: 38.5, tree: demoNode("C:\\", "C:\\", 0, [
+      demoNode("Windows", "C:\\Windows", 0, [
+        demoNode("WinSxS", "C:\\Windows\\WinSxS", 28), demoNode("System32", "C:\\Windows\\System32", 18),
+        demoNode("Installer", "C:\\Windows\\Installer", 9), demoNode("(その他)", "C:\\Windows\\(その他)", 21)]),
+      demoNode("Users", "C:\\Users", 0, [
+        demoNode("AppData", "C:\\Users\\aoi\\AppData", 34), demoNode("Documents", "C:\\Users\\aoi\\Documents", 14),
+        demoNode("Downloads", "C:\\Users\\aoi\\Downloads", 8)]),
+      demoNode("Program Files", "C:\\Program Files", 0, [
+        demoNode("Adobe", "C:\\Program Files\\Adobe", 16), demoNode("(その他)", "C:\\Program Files\\(その他)", 13)]),
+      demoNode("ProgramData", "C:\\ProgramData", 11), demoNode("(その他)", "C:\\(その他)", 26)]) },
+    D: { total: 894, free: 37.9, tree: demoNode("D:\\", "D:\\", 0, [
+      demoNode("SteamLibrary", "D:\\SteamLibrary", 0, [
+        demoNode("steamapps", "D:\\SteamLibrary\\steamapps", 0, [
+          demoNode("FINAL FANTASY VII REBIRTH", "D:\\SteamLibrary\\steamapps\\common\\FINAL FANTASY VII REBIRTH", 145),
+          demoNode("Monster Hunter World", "D:\\SteamLibrary\\steamapps\\common\\Monster Hunter World", 51),
+          demoNode("ELDEN RING", "D:\\SteamLibrary\\steamapps\\common\\ELDEN RING", 68),
+          demoNode("(その他)", "D:\\SteamLibrary\\steamapps\\common\\(その他)", 96)])]),
+      demoNode("写真", "D:\\写真", 0, [
+        demoNode("2024", "D:\\写真\\2024", 62), demoNode("2025", "D:\\写真\\2025", 48),
+        demoNode("RAW", "D:\\写真\\RAW", 35)]),
+      demoNode("動画", "D:\\動画", 0, [
+        demoNode("録画", "D:\\動画\\録画", 88), demoNode("書き出し", "D:\\動画\\書き出し", 41)]),
+      demoNode("Illustrator作業", "D:\\Illustrator作業", 57),
+      demoNode("Downloads", "D:\\Downloads", 44),
+      demoNode("pagefile.sys", "D:\\pagefile.sys", 8),
+      demoNode("(その他)", "D:\\(その他)", 109)]) },
+    E: { total: 1810, free: 46.2, tree: demoNode("E:\\", "E:\\", 0, [
+      demoNode("バックアップ", "E:\\バックアップ", 0, [
+        demoNode("2025", "E:\\バックアップ\\2025", 520), demoNode("2024", "E:\\バックアップ\\2024", 430)]),
+      demoNode("動画アーカイブ", "E:\\動画アーカイブ", 610),
+      demoNode("Googleドライブバックアップ", "E:\\Googleドライブバックアップ", 120),
+      demoNode("(その他)", "E:\\(その他)", 84)]) },
+    G: { total: 931, free: 59.9, tree: demoNode("G:\\", "G:\\", 0, [
+      demoNode("素材", "G:\\素材", 0, [
+        demoNode("フォント", "G:\\素材\\フォント", 210), demoNode("テクスチャ", "G:\\素材\\テクスチャ", 160),
+        demoNode("音源", "G:\\素材\\音源", 95)]),
+      demoNode("旧PC移行", "G:\\旧PC移行", 260),
+      demoNode("(その他)", "G:\\(その他)", 146)]) }
+  };
+  const t = trees[drive] || trees.D;
+  return { drive, state: "ready", scannedAt: new Date(Date.now() - 3600e3).toISOString(),
+    totalBytes: Math.round(t.total * GB), freeBytes: Math.round(t.free * GB),
+    progress: { files: t.tree.files, dirs: t.tree.dirs, bytes: t.tree.size, currentPath: "" },
+    tree: t.tree };
+}
+const DEMO_FILES = [
+  ["D:\\SteamLibrary\\steamapps\\common\\Monster Hunter World", "Monster Hunter World", 51.2, true],
+  ["D:\\写真\\2025\\IMG_4821.NEF", "IMG_4821.NEF", 0.024, false],
+  ["D:\\Illustrator作業\\たんけんたいむ\\ロゴ完成.ai", "ロゴ完成.ai", 0.018, false],
+  ["C:\\Users\\aoi\\Documents\\年間スケジュール希望メモ.docx", "年間スケジュール希望メモ.docx", 0.00004, false],
+  ["D:\\動画\\録画\\実践問題 録画1.mp4", "実践問題 録画1.mp4", 0.17, false],
+  ["G:\\素材\\フォント", "フォント", 210, true],
+  ["E:\\バックアップ\\2025\\drive-download-20261223.zip", "drive-download-20261223.zip", 2.4, false],
+  ["D:\\Downloads\\LibreHardwareMonitor.zip", "LibreHardwareMonitor.zip", 0.008, false]
+];
+function demoSearch(q) {
+  const GB = 1024 ** 3;
+  const hit = DEMO_FILES.filter(([p, n]) => !q || (p + n).toLowerCase().includes(q.toLowerCase()));
+  return { state: "ready", source: "index", indexedAt: new Date(Date.now() - 7200e3).toISOString(),
+    total: hit.length, truncated: false,
+    results: hit.map(([path, name, gb, isDir], i) => ({ path, name,
+      size: Math.round(gb * GB), isDir,
+      modified: new Date(Date.now() - (i + 1) * 86400e3 * 3).toISOString() })) };
+}
+function demoHistory(days) {
+  const GB = 1024 ** 3, records = [];
+  const spec = { C: [237, 52, 38.5, 41, 12], D: [894, 210, 37.9, 36, 41],
+                 E: [1810, 320, 46.2, 45, null], G: [931, 180, 59.9, 43, null] };
+  for (const [letter, [total, from, to, temp, wear]] of Object.entries(spec)) {
+    for (let d = days; d >= 0; d--) {
+      const f = 1 - d / Math.max(days, 1);
+      const free = from + (to - from) * f + Math.sin(d * 1.7 + letter.charCodeAt(0)) * total * 0.004;
+      records.push({ t: new Date(Date.now() - d * 86400e3).toISOString(), letter,
+        freeBytes: Math.round(free * GB), totalBytes: Math.round(total * GB),
+        freePercent: free / total * 100,
+        temperatureC: temp + Math.round(Math.sin(d / 3) * 3),
+        wearPercent: wear == null ? null : Math.max(0, wear - Math.floor(d / 30)),
+        health: "Healthy", powerOnHours: 15400 - d * 14 });
+    }
+  }
+  return { thresholds: { warnFreePercent: 10, critFreePercent: 5 }, records };
+}
+
+/* ----- セクション骨組み ----- */
+function toolsHtml() {
+  return `
+  <section class="mon-tool" id="monDiskmapTool">
+    <h3>${rpg() ? "🗺 ディスク使用量（宝物庫の地図）" : "ディスク使用量（ツリーマップ）"}</h3>
+    <div class="tool-bar">
+      <label>ドライブ <select id="monDriveSel" aria-label="ドライブ選択"></select></label>
+      <button class="abtn" id="monScanBtn">走査開始</button>
+      <span class="tool-status" id="monDiskmapStatus">未走査です。「走査開始」でフォルダごとの容量を集計します（読み取りのみ）。</span>
+    </div>
+    <div class="mon-crumbs" id="monCrumbs"></div>
+    <div id="monTreemapWrap"><div class="tm-empty" id="monTmEmpty">走査すると、ここに面積＝容量のツリーマップが表示されます。<br>クリックでフォルダへ掘り下げ、上のパンくずで戻れます。</div>
+      <canvas id="monTreemap" style="display:none"></canvas><div id="monTmTip"></div></div>
+  </section>
+  <section class="mon-tool" id="monSearchTool">
+    <h3>${rpg() ? "🔍 ファイル検索（探し物）" : "ファイル検索"}</h3>
+    <div class="tool-bar">
+      <input type="search" id="monSearchInput" placeholder="ファイル名・パスの一部を入力（例: ロゴ .ai）" spellcheck="false" aria-label="ファイル検索">
+      <button class="abtn" id="monReindexBtn">インデックス再構築</button>
+    </div>
+    <div class="tool-status" id="monSearchStatus">インデックス状態を確認中…</div>
+    <div id="monSearchResults"></div>
+  </section>
+  <section class="mon-tool" id="monHistoryTool">
+    <h3>${rpg() ? "📈 健康状態の推移（からだの記録）" : "健康状態の推移"}</h3>
+    <div class="tool-bar">
+      ${[7, 30, 90].map((d) => `<button class="abtn tool-btn" data-days="${d}" aria-pressed="${monTools.history.days === d}">${d}日</button>`).join("")}
+      <button class="abtn" id="monHistoryReload">再読み込み</button>
+      <span class="tool-status" id="monHistoryStatus">空き率の推移を表示します。</span>
+    </div>
+    <div id="monHistoryBody"></div>
+  </section>`;
+}
+function resetTools() {
+  clearInterval(monTools.diskmap.timer); clearInterval(monTools.diskmap.demoTimer);
+  clearInterval(monTools.search.timer); clearInterval(monTools.search.demoTimer);
+  monTools.diskmap = { drive: monTools.diskmap.drive, data: null, path: [], error: null, timer: null, demoTimer: null };
+  monTools.search = { q: monTools.search.q, data: null, status: null, error: null, timer: null, debounce: null, seq: 0, demoTimer: null };
+  monTools.history = { days: monTools.history.days, data: null, error: null };
+  monTools.mode = null; monTools.drivesKey = "";
+  if (monTools.node) { monTools.node.innerHTML = toolsHtml(); bindTools(); }
+}
+function ensureToolsNode(data, mode) {
+  if (!monTools.node) {
+    monTools.node = document.createElement("div");
+    monTools.node.id = "monTools";
+    monTools.node.innerHTML = toolsHtml();
+    bindTools();
+  }
+  if (monTools.mode !== mode) { monTools.mode = mode; toolsLoadAll(); }
+  /* ドライブ選択肢を metrics の disks から同期 */
+  const letters = [...new Set((data.disks || []).flatMap((d) => (d.letters || []).map((l) => l.replace(":", ""))))];
+  const key = letters.join(",");
+  if (key && key !== monTools.drivesKey) {
+    monTools.drivesKey = key;
+    if (!monTools.diskmap.drive || !letters.includes(monTools.diskmap.drive))
+      monTools.diskmap.drive = letters.includes("D") ? "D" : letters[0];
+    const sel = monTools.node.querySelector("#monDriveSel");
+    if (sel) { sel.innerHTML = letters.map((l) => `<option value="${esc(l)}">${esc(l)}:</option>`).join("");
+      sel.value = monTools.diskmap.drive; }
+  }
+  return monTools.node;
+}
+function toolsOnOpen() {
+  if (!monTools.node || !monTools.mode) return;
+  toolsLoadAll();
+}
+function toolsLoadAll() {
+  loadDiskmap(false);
+  loadSearchStatus();
+  if (monTools.search.q) runSearch();
+  loadHistory();
+}
+function bindTools() {
+  const n = monTools.node, q = (s) => n.querySelector(s);
+  q("#monDriveSel").addEventListener("change", (e) => {
+    monTools.diskmap.drive = e.target.value;
+    monTools.diskmap.data = null; monTools.diskmap.path = [];
+    loadDiskmap(false);
+  });
+  q("#monScanBtn").addEventListener("click", () => loadDiskmap(true));
+  const cv = q("#monTreemap");
+  cv.addEventListener("click", (e) => {
+    const hit = tmHit(e);
+    if (hit && hit.node.children && hit.node.children.length) {
+      monTools.diskmap.path.push(hit.node);
+      updateDiskmapUI();
+    }
+  });
+  cv.addEventListener("mousemove", (e) => {
+    const tip = q("#monTmTip"), hit = tmHit(e);
+    if (!hit) { tip.style.display = "none"; return; }
+    const nd = hit.node, wrap = q("#monTreemapWrap").getBoundingClientRect();
+    tip.innerHTML = `<b>${esc(nd.path || nd.name)}</b><br>${fmtBytes(nd.size)}` +
+      (nd.files != null ? ` ・ ${Number(nd.files).toLocaleString()} ファイル` : "") +
+      (nd.dirs != null ? ` ・ ${Number(nd.dirs).toLocaleString()} フォルダ` : "") +
+      (nd.children && nd.children.length ? "<br>クリックで開く" : "");
+    tip.style.display = "block";
+    tip.style.left = Math.min(e.clientX - wrap.left + 14, wrap.width - tip.offsetWidth - 6) + "px";
+    tip.style.top = Math.min(e.clientY - wrap.top + 14, wrap.height - tip.offsetHeight - 6) + "px";
+  });
+  cv.addEventListener("mouseleave", () => { q("#monTmTip").style.display = "none"; });
+  q("#monCrumbs").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-depth]");
+    if (!b) return;
+    monTools.diskmap.path = monTools.diskmap.path.slice(0, Number(b.dataset.depth));
+    updateDiskmapUI();
+  });
+  const input = q("#monSearchInput");
+  input.value = monTools.search.q;
+  input.addEventListener("input", () => {
+    monTools.search.q = input.value;
+    clearTimeout(monTools.search.debounce);
+    monTools.search.debounce = setTimeout(runSearch, 350);
+  });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(monTools.search.debounce); runSearch(); } });
+  q("#monReindexBtn").addEventListener("click", reindexSearch);
+  q("#monSearchResults").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-copy]");
+    if (!b) return;
+    try { await navigator.clipboard.writeText(b.dataset.copy); }
+    catch {
+      const ta = document.createElement("textarea");
+      ta.value = b.dataset.copy; document.body.appendChild(ta);
+      ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    const old = b.textContent; b.textContent = "コピー済み";
+    setTimeout(() => { b.textContent = old; }, 1200);
+  });
+  n.querySelectorAll("button[data-days]").forEach((b) => b.addEventListener("click", () => {
+    monTools.history.days = Number(b.dataset.days);
+    n.querySelectorAll("button[data-days]").forEach((x) =>
+      x.setAttribute("aria-pressed", String(x === b)));
+    loadHistory();
+  }));
+  q("#monHistoryReload").addEventListener("click", loadHistory);
+}
+window.addEventListener("resize", () => { if (monitorOpen && monTools.node) { drawTreemap(); drawHistoryCharts(); } });
+
+/* ----- ツリーマップ ----- */
+async function loadDiskmap(scan) {
+  const dm = monTools.diskmap;
+  if (!dm.drive) dm.drive = "D";
+  if (monitorDemo) {
+    if (scan) {
+      let pct = 0;
+      dm.data = { drive: dm.drive, state: "scanning", progress: { files: 0, dirs: 0, bytes: 0, currentPath: dm.drive + ":\\" } };
+      updateDiskmapUI();
+      clearInterval(dm.demoTimer);
+      dm.demoTimer = setInterval(() => {
+        pct += 25;
+        const full = demoDiskmap(dm.drive);
+        if (pct >= 100) { clearInterval(dm.demoTimer); dm.data = full; dm.path = []; }
+        else dm.data.progress = { files: Math.round(full.tree.files * pct / 100),
+          dirs: Math.round(full.tree.dirs * pct / 100),
+          bytes: Math.round(full.tree.size * pct / 100), currentPath: dm.drive + ":\\走査中（デモ）" };
+        updateDiskmapUI();
+      }, 400);
+    } else if (!dm.data || dm.data.drive !== dm.drive) {
+      dm.data = demoDiskmap(dm.drive); dm.path = [];
+      updateDiskmapUI();
+    }
+    return;
+  }
+  try {
+    dm.error = null;
+    dm.data = await agentGet("/api/diskmap?drive=" + encodeURIComponent(dm.drive) + (scan ? "&scan=1" : ""));
+    if (scan) dm.path = [];
+  } catch (e) { dm.error = e; }
+  updateDiskmapUI();
+  scheduleDiskmapPoll();
+}
+function scheduleDiskmapPoll() {
+  const dm = monTools.diskmap;
+  clearInterval(dm.timer); dm.timer = null;
+  if (monitorDemo || !dm.data || dm.data.state !== "scanning") return;
+  dm.timer = setInterval(async () => {
+    if (!monitorOpen || document.hidden) { clearInterval(dm.timer); dm.timer = null; return; }
+    try { dm.data = await agentGet("/api/diskmap?drive=" + encodeURIComponent(dm.drive)); }
+    catch (e) { dm.error = e; }
+    updateDiskmapUI();
+    if (!dm.data || dm.data.state !== "scanning") { clearInterval(dm.timer); dm.timer = null; }
+  }, 1000);
+}
+function tmCurrentNode() {
+  const dm = monTools.diskmap;
+  if (!dm.data || !dm.data.tree) return null;
+  return dm.path.length ? dm.path[dm.path.length - 1] : dm.data.tree;
+}
+function updateDiskmapUI() {
+  if (!monTools.node) return;
+  const dm = monTools.diskmap, n = monTools.node;
+  const status = n.querySelector("#monDiskmapStatus");
+  const scanBtn = n.querySelector("#monScanBtn");
+  const crumbs = n.querySelector("#monCrumbs");
+  const empty = n.querySelector("#monTmEmpty");
+  const cv = n.querySelector("#monTreemap");
+  if (!status) return;
+  const d = dm.data;
+  scanBtn.disabled = !!(d && d.state === "scanning");
+  scanBtn.textContent = d && d.state === "ready" ? "再走査" : "走査開始";
+  if (dm.error) {
+    status.innerHTML = `<span class="err">${toolErrText(dm.error)}</span>`;
+  } else if (!d || d.state === "idle") {
+    status.textContent = (dm.drive || "") + ": は未走査です。「走査開始」でフォルダごとの容量を集計します（読み取りのみ）。";
+  } else if (d.state === "scanning") {
+    const p = d.progress || {};
+    status.textContent = `走査中… ${Number(p.files || 0).toLocaleString()} ファイル / ${fmtBytes(p.bytes)}` +
+      (p.currentPath ? " ・ " + p.currentPath : "");
+  } else if (d.state === "error") {
+    status.innerHTML = `<span class="err">走査でエラーが発生しました。再走査をお試しください。</span>`;
+  } else if (d.state === "ready") {
+    status.textContent = `${d.drive || dm.drive}: 使用 ${fmtBytes(d.tree ? d.tree.size : null)} / ${fmtBytes(d.totalBytes)}` +
+      ` ・ 空き ${fmtBytes(d.freeBytes)}` +
+      (d.scannedAt ? " ・ 走査 " + fmtDateTime(d.scannedAt) : "") +
+      (monitorDemo ? "（デモ）" : "");
+  }
+  const rootLabel = (dm.drive || "D") + ":\\";
+  crumbs.innerHTML = d && d.state === "ready"
+    ? [`<button data-depth="0" class="${dm.path.length ? "" : "cur"}">${esc(rootLabel)}</button>`,
+       ...dm.path.map((nd, i) =>
+         `<span class="sep">›</span><button data-depth="${i + 1}" class="${i === dm.path.length - 1 ? "cur" : ""}">${esc(nd.name)}</button>`)
+      ].join("")
+    : "";
+  const showMap = !!(d && d.state === "ready" && d.tree);
+  empty.style.display = showMap ? "none" : "";
+  if (!showMap && d && d.state === "scanning")
+    empty.innerHTML = "走査中です。完了するとツリーマップが表示されます…";
+  cv.style.display = showMap ? "block" : "none";
+  if (showMap) drawTreemap();
+}
+/* squarified treemap レイアウト */
+function tmLayout(items, x, y, w, h, out) {
+  const total = items.reduce((s, i) => s + i.size, 0);
+  if (!items.length || total <= 0 || w <= 0 || h <= 0) return;
+  const scale = w * h / total;
+  let row = [], rx = x, ry = y, rw = w, rh = h;
+  const worst = (r, side) => {
+    const areas = r.map((i) => i.size * scale);
+    const sum = areas.reduce((s, a) => s + a, 0);
+    return Math.max(side * side * Math.max(...areas) / (sum * sum),
+                    sum * sum / (side * side * Math.min(...areas)));
+  };
+  const flush = () => {
+    const sum = row.reduce((s, i) => s + i.size * scale, 0);
+    if (rw >= rh) {
+      const colW = sum / rh; let cy = ry;
+      row.forEach((i) => { const ih = i.size * scale / colW;
+        out.push({ node: i, x: rx, y: cy, w: colW, h: ih }); cy += ih; });
+      rx += colW; rw -= colW;
+    } else {
+      const rowH = sum / rw; let cx = rx;
+      row.forEach((i) => { const iw = i.size * scale / rowH;
+        out.push({ node: i, x: cx, y: ry, w: iw, h: rowH }); cx += iw; });
+      ry += rowH; rh -= rowH;
+    }
+    row = [];
+  };
+  items.forEach((item) => {
+    const side = Math.min(rw, rh);
+    if (row.length && worst([...row, item], side) > worst(row, side)) flush();
+    row.push(item);
+  });
+  if (row.length) flush();
+}
+const TM_HUES = [212, 152, 28, 268, 340, 186, 96, 48, 230, 310, 130, 12];
+function drawTreemap() {
+  const cv = monTools.node && monTools.node.querySelector("#monTreemap");
+  const cur = tmCurrentNode();
+  if (!cv || !cur || cv.style.display === "none") return;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const ctx = cv.getContext("2d");
+  ctx.scale(dpr, dpr);
+  monTools.tmRects = [];
+  let kids = (cur.children || []).filter((c) => c.size > 0);
+  /* ルート表示時は空き容量も面積に含める */
+  const dm = monTools.diskmap;
+  if (!dm.path.length && dm.data && dm.data.freeBytes > 0)
+    kids = [...kids, { name: "(空き容量)", path: "(空き容量)", size: dm.data.freeBytes, files: 0, dirs: 0, children: [] }]
+      .sort((a, b) => b.size - a.size);
+  if (!kids.length) kids = [cur];
+  const rects = [];
+  tmLayout(kids, 0, 0, w, h, rects);
+  rects.forEach((r, i) => drawTmNode(ctx, r, i, 0));
+}
+function drawTmNode(ctx, r, topIndex, depth) {
+  const nd = r.node;
+  const isFree = nd.name === "(空き容量)", isOther = nd.name === "(その他)";
+  const hue = TM_HUES[topIndex % TM_HUES.length];
+  ctx.fillStyle = isFree ? (rpg() ? "#1a2447" : "#e8e6da")
+    : isOther ? `hsl(0,0%,${rpg() ? 32 - depth * 4 : 72 - depth * 6}%)`
+    : `hsl(${hue},${rpg() ? 55 : 58}%,${(rpg() ? 34 : 62) - depth * 6}%)`;
+  ctx.fillRect(r.x, r.y, r.w, r.h);
+  ctx.strokeStyle = rpg() ? "rgba(201,162,39,.65)" : "rgba(255,255,255,.85)";
+  ctx.lineWidth = depth === 0 ? 2 : 1;
+  ctx.strokeRect(r.x + .5, r.y + .5, Math.max(r.w - 1, 0), Math.max(r.h - 1, 0));
+  monTools.tmRects.push({ ...r, depth });
+  const kids = (nd.children || []).filter((c) => c.size > 0);
+  const headerH = r.w > 76 && r.h > 54 ? 17 : 0;
+  if (kids.length && depth < 4 && r.w > 64 && r.h > 46) {
+    const inner = [];
+    tmLayout(kids, r.x + 2, r.y + headerH + 2, r.w - 4, r.h - headerH - 4, inner);
+    inner.forEach((ir) => drawTmNode(ctx, ir, topIndex, depth + 1));
+  }
+  if (r.w > 56 && r.h > 26) {
+    ctx.fillStyle = isFree ? (rpg() ? "#a9b4d8" : "#777") : (rpg() || depth > 1 ? "#fff" : "#10233f");
+    ctx.font = `${depth === 0 ? "700 " : ""}11px sans-serif`;
+    ctx.textBaseline = "top";
+    const label = nd.name;
+    const maxW = r.w - 8;
+    let text = label;
+    while (text.length > 1 && ctx.measureText(text).width > maxW) text = text.slice(0, -1);
+    if (text !== label) text = text.slice(0, -1) + "…";
+    ctx.fillText(text, r.x + 4, r.y + 3);
+    if (headerH) {
+      ctx.font = "10px sans-serif"; ctx.globalAlpha = .85; ctx.textAlign = "right";
+      ctx.fillText(fmtBytes(nd.size), r.x + r.w - 4, r.y + 4);
+      ctx.textAlign = "left"; ctx.globalAlpha = 1;
+    } else if (r.h > 40) {
+      ctx.font = "10px sans-serif"; ctx.globalAlpha = .85;
+      ctx.fillText(fmtBytes(nd.size), r.x + 4, r.y + 17);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+function tmHit(e) {
+  const cv = monTools.node.querySelector("#monTreemap");
+  const rect = cv.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  let best = null;
+  monTools.tmRects.forEach((r) => {
+    if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+      if (!best || r.depth >= best.depth) best = r;
+  });
+  return best;
+}
+
+/* ----- ファイル検索 ----- */
+const searchSourceLabel = (s) => s === "everything" ? "Everything連携"
+  : s === "index" ? "自前インデックス" : "不明";
+async function loadSearchStatus() {
+  const sr = monTools.search;
+  if (monitorDemo) {
+    if (!sr.status) sr.status = { state: "ready", source: "index",
+      indexedAt: new Date(Date.now() - 7200e3).toISOString(), count: 482913, progress: null };
+    updateSearchUI();
+    return;
+  }
+  try {
+    sr.status = await agentGet("/api/search/status");
+    sr.error = null;
+  } catch (e) { sr.error = e; }
+  updateSearchUI();
+  scheduleSearchPoll();
+}
+function scheduleSearchPoll() {
+  const sr = monTools.search;
+  clearInterval(sr.timer); sr.timer = null;
+  if (monitorDemo || !sr.status || sr.status.state !== "indexing") return;
+  sr.timer = setInterval(async () => {
+    if (!monitorOpen || document.hidden) { clearInterval(sr.timer); sr.timer = null; return; }
+    try { sr.status = await agentGet("/api/search/status"); } catch (e) { sr.error = e; }
+    updateSearchUI();
+    if (!sr.status || sr.status.state !== "indexing") {
+      clearInterval(sr.timer); sr.timer = null;
+      if (sr.q) runSearch();
+    }
+  }, 1000);
+}
+async function runSearch() {
+  const sr = monTools.search;
+  const q = sr.q.trim();
+  if (!q) { sr.data = null; updateSearchUI(); return; }
+  const seq = ++sr.seq;
+  if (monitorDemo) { sr.data = demoSearch(q); sr.error = null; updateSearchUI(); return; }
+  try {
+    const data = await agentGet("/api/search?q=" + encodeURIComponent(q) + "&limit=200");
+    if (seq !== sr.seq) return;
+    sr.data = data; sr.error = null;
+    if (data.state === "indexing") loadSearchStatus();
+  } catch (e) { if (seq === sr.seq) sr.error = e; }
+  updateSearchUI();
+}
+async function reindexSearch() {
+  const sr = monTools.search;
+  if (monitorDemo) {
+    sr.status = { state: "indexing", source: "index", indexedAt: null, count: 0, progress: 0 };
+    updateSearchUI();
+    clearInterval(sr.demoTimer);
+    sr.demoTimer = setInterval(() => {
+      sr.status.progress = Math.min(100, (sr.status.progress || 0) + 34);
+      sr.status.count = Math.round(482913 * sr.status.progress / 100);
+      if (sr.status.progress >= 100) {
+        clearInterval(sr.demoTimer);
+        sr.status = { state: "ready", source: "index",
+          indexedAt: new Date().toISOString(), count: 482913, progress: null };
+        if (sr.q) runSearch();
+      }
+      updateSearchUI();
+    }, 450);
+    return;
+  }
+  try {
+    await agentGet("/api/search/reindex");
+    sr.error = null;
+    sr.status = { ...(sr.status || {}), state: "indexing" };
+  } catch (e) { sr.error = e; }
+  updateSearchUI();
+  scheduleSearchPoll();
+  loadSearchStatus();
+}
+function updateSearchUI() {
+  if (!monTools.node) return;
+  const sr = monTools.search, n = monTools.node;
+  const status = n.querySelector("#monSearchStatus");
+  const results = n.querySelector("#monSearchResults");
+  if (!status) return;
+  const st = sr.status, d = sr.data;
+  if (sr.error) {
+    status.innerHTML = `<span class="err">${toolErrText(sr.error)}</span>`;
+  } else if (st && st.state === "indexing") {
+    status.textContent = `インデックス構築中… ${st.count != null ? Number(st.count).toLocaleString() + " 件" : ""}` +
+      (st.progress != null ? `（${Math.round(st.progress)}%）` : "") + " 完了後に検索できます。";
+  } else if (st && st.state === "unavailable") {
+    status.textContent = "検索インデックスが利用できません。「インデックス再構築」で作成できます。";
+  } else if (d) {
+    status.textContent = `${Number(d.total ?? (d.results || []).length).toLocaleString()} 件` +
+      (d.truncated ? `（先頭 ${(d.results || []).length} 件を表示）` : "") +
+      ` ・ ${searchSourceLabel(d.source)}` +
+      (d.indexedAt ? " ・ インデックス " + fmtDateTime(d.indexedAt) : "") +
+      (monitorDemo ? "（デモ）" : "");
+  } else if (st) {
+    status.textContent = `${searchSourceLabel(st.source)} ・ ${st.count != null ? Number(st.count).toLocaleString() + " 件" : ""}` +
+      (st.indexedAt ? " ・ インデックス " + fmtDateTime(st.indexedAt) : "") +
+      " ・ キーワードを入力すると検索します。" + (monitorDemo ? "（デモ）" : "");
+  }
+  if (!d || !(d.results || []).length) {
+    results.innerHTML = d && sr.q.trim()
+      ? `<div class="tm-empty">「${esc(sr.q.trim())}」に一致するファイルはありませんでした。</div>` : "";
+    return;
+  }
+  results.innerHTML = `<div class="search-wrap"><table>
+    <tr><th>名前 / パス</th><th>サイズ</th><th>更新日時</th><th></th></tr>
+    ${d.results.slice(0, 200).map((r) => `<tr>
+      <td>${r.isDir ? "📁" : "📄"} ${esc(r.name || "")}<span class="spath">${esc(r.path || "")}</span></td>
+      <td>${r.isDir ? "—" : fmtBytes(r.size)}</td>
+      <td>${esc(fmtDateTime(r.modified) || "—")}</td>
+      <td><button class="copy-btn" data-copy="${esc(r.path || "")}" title="パスをコピー">コピー</button></td>
+    </tr>`).join("")}</table></div>`;
+}
+
+/* ----- 健康状態の推移 ----- */
+async function loadHistory() {
+  const hs = monTools.history;
+  if (monitorDemo) { hs.data = demoHistory(hs.days); hs.error = null; updateHistoryUI(); return; }
+  try {
+    hs.data = await agentGet("/api/history?days=" + hs.days);
+    hs.error = null;
+  } catch (e) { hs.error = e; }
+  updateHistoryUI();
+}
+function updateHistoryUI() {
+  if (!monTools.node) return;
+  const hs = monTools.history, n = monTools.node;
+  const status = n.querySelector("#monHistoryStatus");
+  const body = n.querySelector("#monHistoryBody");
+  if (!status) return;
+  if (hs.error) {
+    status.innerHTML = `<span class="err">${toolErrText(hs.error)}</span>`;
+    body.innerHTML = "";
+    return;
+  }
+  const records = (hs.data && hs.data.records) || [];
+  const th = (hs.data && hs.data.thresholds) || {};
+  status.textContent = `直近${hs.days}日 ・ 記録 ${records.length.toLocaleString()} 件` +
+    (th.warnFreePercent != null ? ` ・ 警告 空き${th.warnFreePercent}%未満 / 重大 ${th.critFreePercent ?? "—"}%未満` : "") +
+    (monitorDemo ? "（デモ）" : "");
+  if (!records.length) {
+    body.innerHTML = `<div class="tm-empty">まだ記録がありません。エージェントが定期的に記録を蓄積すると、ここに推移が表示されます。</div>`;
+    return;
+  }
+  const byLetter = {};
+  records.forEach((r) => { (byLetter[r.letter] ||= []).push(r); });
+  Object.values(byLetter).forEach((a) => a.sort((x, y) => new Date(x.t) - new Date(y.t)));
+  body.innerHTML = `<div class="hist-grid">${Object.entries(byLetter).sort().map(([letter, recs]) => {
+    const last = recs[recs.length - 1];
+    return `<div class="hist-card"><h4>${esc(letter)}: 空き ${fmtBytes(last.freeBytes)}（${fmtPct(last.freePercent, 1)}）</h4>
+      <div class="hsub">${[
+        last.temperatureC != null ? "温度 " + last.temperatureC + "°C" : null,
+        last.wearPercent != null ? "消耗度 " + fmtPct(last.wearPercent) : null,
+        last.health ? "状態 " + last.health : null,
+        last.powerOnHours != null ? "通電 " + Number(last.powerOnHours).toLocaleString() + " 時間" : null
+      ].filter(Boolean).map(esc).join(" ・ ") || "温度・消耗度は未取得"}</div>
+      <canvas data-letter="${esc(letter)}"></canvas>
+      <div class="hsub">${esc(fmtDateTime(recs[0].t) || "")} 〜 ${esc(fmtDateTime(last.t) || "")}</div></div>`;
+  }).join("")}</div>`;
+  drawHistoryCharts();
+}
+function drawHistoryCharts() {
+  if (!monTools.node || !monTools.history.data) return;
+  const th = monTools.history.data.thresholds || {};
+  const byLetter = {};
+  (monTools.history.data.records || []).forEach((r) => { (byLetter[r.letter] ||= []).push(r); });
+  monTools.node.querySelectorAll(".hist-card canvas").forEach((cv) => {
+    const recs = (byLetter[cv.dataset.letter] || []).slice()
+      .sort((a, b) => new Date(a.t) - new Date(b.t))
+      .filter((r) => r.freePercent != null);
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h || recs.length < 2) return;
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = w * dpr; cv.height = h * dpr;
+    const ctx = cv.getContext("2d");
+    ctx.scale(dpr, dpr);
+    const vals = recs.map((r) => r.freePercent);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (th.critFreePercent != null) lo = Math.min(lo, th.critFreePercent);
+    const pad = Math.max((hi - lo) * 0.15, 1);
+    lo = Math.max(0, lo - pad); hi = Math.min(100, hi + pad);
+    if (hi - lo < 2) hi = lo + 2;
+    const X = (i) => 4 + i / (recs.length - 1) * (w - 8);
+    const Y = (v) => h - 4 - (v - lo) / (hi - lo) * (h - 10);
+    ctx.font = "9.5px sans-serif"; ctx.textBaseline = "top";
+    [[th.warnFreePercent, "#f0a500", "警告"], [th.critFreePercent, "#e04a2e", "重大"]]
+      .forEach(([v, color, label]) => {
+        if (v == null || v < lo || v > hi) return;
+        ctx.strokeStyle = color; ctx.setLineDash([4, 3]); ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(0, Y(v)); ctx.lineTo(w, Y(v)); ctx.stroke();
+        ctx.setLineDash([]); ctx.fillStyle = color;
+        ctx.fillText(label + " " + v + "%", 4, Y(v) + 1);
+      });
+    ctx.beginPath();
+    recs.forEach((r, i) => i === 0 ? ctx.moveTo(X(i), Y(r.freePercent)) : ctx.lineTo(X(i), Y(r.freePercent)));
+    ctx.strokeStyle = rpg() ? "#9fd0ff" : "#2f5fe0"; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.lineTo(X(recs.length - 1), h); ctx.lineTo(X(0), h); ctx.closePath();
+    ctx.fillStyle = rpg() ? "rgba(120,180,255,.18)" : "rgba(47,95,224,.14)"; ctx.fill();
+    const last = recs[recs.length - 1];
+    ctx.fillStyle = rpg() ? "#f3d97b" : "#215dc6";
+    ctx.beginPath(); ctx.arc(X(recs.length - 1), Y(last.freePercent), 3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillText(fmtPct(hi, 0), w - 30, 1);
+    ctx.fillText(fmtPct(lo, 0), w - 30, h - 12);
+  });
+}
+
+/* ----- 空き容量警告バナー ----- */
+function alertsHtml(data) {
+  const alerts = data.alerts || [];
+  if (!alerts.length) return "";
+  return `<div class="mon-alerts">${alerts.map((a) =>
+    `<div class="mon-alert ${a.level === "crit" ? "crit" : "warn"}">${a.level === "crit" ? "⛔" : "⚠"} ${esc(a.message || ((a.drive || "") + " の空き容量が少なくなっています"))}</div>`
+  ).join("")}</div>`;
+}
+const alertsTrayMark = (data) => {
+  const alerts = (data && data.alerts) || [];
+  return alerts.length ? " ・ ⚠" + alerts.map((a) => a.drive || "").filter(Boolean).join(",") : "";
+};
+
 function renderMonitor(data, mode) {
   const body = $("#monitorBody");
   const cpu = data.cpu || {}, mem = data.memory || {};
@@ -1576,6 +2326,7 @@ function renderMonitor(data, mode) {
         ${data.agent && data.agent.collectionMs != null ? "・ 取得 " + Math.round(data.agent.collectionMs) + "ms" : ""}
         ${data.agent && data.agent.snapshotAgeMs != null ? "・ 鮮度 " + Math.round(data.agent.snapshotAgeMs) + "ms" : ""}</span>
     </div>
+    ${alertsHtml(data)}
     <div class="kpis">
       <div class="kpi">
         <div class="klabel"><span>${rpg() ? "CPU（ちから）" : "CPU"}</span><span title="${esc(cpu.name || "")}">${esc(cpu.name || "")}</span></div>
@@ -1639,6 +2390,7 @@ function renderMonitor(data, mode) {
         </div></div>
     </div>
     ${detailSection(data, mode)}
+    <div id="monToolsSlot"></div>
     ${warnings.length ? `<div class="mon-offline" style="margin-top:14px"><h2>取得できなかった項目</h2>
       ${warnings.map((w) => esc(w)).join("<br>")}
       ${data.sensors ? "" : "<br><small>CPU温度・ファン・電圧は、Libre Hardware Monitor のWebサーバー（8085）を有効にするとセンサー欄に表示されます。</small>"}</div>` : ""}
@@ -1649,6 +2401,11 @@ function renderMonitor(data, mode) {
       <span>${monitorIntervalMs / 1000}秒ごとに更新 ・ データはこのPCの中だけで完結します</span>
     </div>`;
 
+  const toolsSlot = $("#monToolsSlot");
+  if (toolsSlot) {
+    toolsSlot.replaceWith(ensureToolsNode(data, mode));
+    updateDiskmapUI(); updateSearchUI(); drawHistoryCharts();
+  }
   drawSpark("sparkCpu", monHist.cpu, "#2f5fe0", 100);
   drawSpark("sparkMem", monHist.mem, "#3c9a3c", 100);
   drawSpark("sparkGpu", monHist.gpu, "#7a4fc9", 100);
@@ -1663,6 +2420,7 @@ function renderMonitor(data, mode) {
     monitorUrl = $("#monitorUrlInput").value.trim() || MONITOR_DEFAULT_URL;
     store.set("aoi-monitor-url", monitorUrl);
     monitorDemo = false;
+    resetTools();
     pollMonitor(true);
   });
 
@@ -1673,7 +2431,8 @@ function renderMonitor(data, mode) {
   $("#trayStats").textContent =
     "CPU " + fmtPct(cpu.usagePercent) + " ・ MEM " + fmtPct(memPct) +
     ((data.disks || []).length ? " ・ 応答 " + fmtMs(Math.max(...data.disks.map((d) =>
-      Math.max(num(d.readLatencyMs, 0), num(d.writeLatencyMs, 0))))) : "");
+      Math.max(num(d.readLatencyMs, 0), num(d.writeLatencyMs, 0))))) : "") +
+    alertsTrayMark(data);
 }
 
 function renderMonitorOffline() {
@@ -1704,6 +2463,7 @@ function renderMonitorOffline() {
   if (save) save.addEventListener("click", () => {
     monitorUrl = $("#monitorUrlInput").value.trim() || MONITOR_DEFAULT_URL;
     store.set("aoi-monitor-url", monitorUrl);
+    resetTools();
     pollMonitor(true);
   });
   $("#monitorStatusText").textContent = "ローカルエージェント未接続（起動すると自動で表示が始まります）";
@@ -1758,7 +2518,7 @@ async function pollMonitor(force) {
     monitorLastOk = Date.now();
     monitorFailures = 0;
     if (monitorOpen) {
-      const focused = document.activeElement && document.activeElement.id === "monitorUrlInput";
+      const focused = document.activeElement && ["monitorUrlInput", "monSearchInput"].includes(document.activeElement.id);
       if (monitorData.timestamp && monitorData.timestamp === monRenderedTs && !force && !wasOffline) {
         /* 同じスナップショット: 再描画も履歴追加もせず、鮮度だけ更新する */
         const age = monitorData.agent && monitorData.agent.snapshotAgeMs;
@@ -1774,7 +2534,7 @@ async function pollMonitor(force) {
       /* トレイ表示だけ更新 */
       const cpu = monitorData.cpu || {}, mem = monitorData.memory || {};
       $("#trayStats").textContent = "CPU " + fmtPct(cpu.usagePercent) +
-        " ・ MEM " + fmtPct(mem.usagePercent);
+        " ・ MEM " + fmtPct(mem.usagePercent) + alertsTrayMark(monitorData);
       $("#sideMonitorState").textContent = "接続中";
     }
   } catch (e) {
@@ -1804,10 +2564,13 @@ function openMonitor() {
   monWin.classList.add("open");
   $("#taskMonitor").classList.add("active");
   if (monitorData && monitorOnline) { renderMonitor(monitorData, monitorDemo ? "demo" : "online"); monRenderedTs = monitorData.timestamp || null; }
+  toolsOnOpen();
   pollMonitor(true);
 }
 function closeMonitor() {
   monitorOpen = false;
+  clearInterval(monTools.diskmap.timer); monTools.diskmap.timer = null;
+  clearInterval(monTools.search.timer); monTools.search.timer = null;
   monWin.classList.remove("open");
   $("#taskMonitor").classList.remove("active");
 }
@@ -1826,6 +2589,7 @@ $("#monitorDemoBtn").addEventListener("click", (e) => {
   e.currentTarget.textContent = monitorDemo ? "実機表示に戻る" : "デモ表示";
   monHist.cpu = []; monHist.mem = []; monHist.gpu = []; monHist.net = [];
   monDetailHtml = "";
+  resetTools();
   pollMonitor(true);
 });
 let monDrag = null;
@@ -1858,6 +2622,10 @@ function setMonitorTheme(name) {
   store.set("aoi-monitor-theme", monitorTheme);
   applyMonitorTheme();
   monDetailHtml = "";
+  if (monTools.node) {
+    monTools.node.innerHTML = toolsHtml(); bindTools(); monTools.drivesKey = "";
+    updateDiskmapUI(); updateSearchUI(); updateHistoryUI();
+  }
   if (monitorOpen) pollMonitor(true);
 }
 $("#monitorThemeNormal").addEventListener("click", () => setMonitorTheme("normal"));
