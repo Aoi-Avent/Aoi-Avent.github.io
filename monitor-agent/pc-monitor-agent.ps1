@@ -57,7 +57,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.8.1"
+$AgentVersion = "1.8.2"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -122,6 +122,16 @@ if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
             LastRecordUtc = $null; Error = $null; Count = 0
         })
         NativeAvailable   = $null
+        # v1.8.2 diagnostics: collector phase/cycle timing,
+        # per-producer write stats, permanently excluded
+        # counters (repeat hangers) and their hang counts.
+        CollectorPhase    = $null
+        CollectorCycleMs  = $null
+        CollectorCycleMaxMs = $null
+        CollectorPublishCount = 0
+        ProducerStats     = [hashtable]::Synchronized(@{})
+        FastExcludedCounters = [hashtable]::Synchronized(@{})
+        FastHangCounts    = [hashtable]::Synchronized(@{})
     })
 }
 # Stale-while-revalidate refresh state, shared between the HTTP process,
@@ -182,7 +192,13 @@ foreach ($pair in @(
     @("HistoryRecords", @()),
     @("HistoryState", [hashtable]::Synchronized(@{
         LastRecordUtc = $null; Error = $null; Count = 0 })),
-    @("NativeAvailable", $null))) {
+    @("NativeAvailable", $null),
+    @("CollectorPhase", $null), @("CollectorCycleMs", $null),
+    @("CollectorCycleMaxMs", $null),
+    @("CollectorPublishCount", 0),
+    @("ProducerStats", [hashtable]::Synchronized(@{})),
+    @("FastExcludedCounters", [hashtable]::Synchronized(@{})),
+    @("FastHangCounts", [hashtable]::Synchronized(@{})))) {
     if (-not $script:SharedState.ContainsKey($pair[0])) {
         $script:SharedState[$pair[0]] = $pair[1]
     }
@@ -462,6 +478,28 @@ function Add-AgentWarning {
     if (-not $script:Warnings.Contains($Message)) {
         [void]$script:Warnings.Add($Message)
     }
+}
+
+function Set-ProducerStat {
+    # v1.8.2: per-producer last-write / loop count / last error,
+    # surfaced in /api/health so a stalled producer is
+    # identifiable without guessing. Cheap: one synchronized
+    # hashtable write per producer cycle.
+    param([string]$Name, [string]$ErrorMessage)
+    try {
+        $stats = $script:SharedState.ProducerStats
+        $entry = $null
+        if ($stats.ContainsKey($Name)) { $entry = $stats[$Name] }
+        $loops = 1
+        if ($entry -and $entry.Loops) {
+            $loops = [long]$entry.Loops + 1
+        }
+        $stats[$Name] = @{
+            LastWriteUtc = [DateTime]::UtcNow
+            Loops        = $loops
+            LastError    = $ErrorMessage
+        }
+    } catch { }
 }
 
 function Test-AlternateMode {
@@ -1394,6 +1432,15 @@ function New-FastInstanceCounters {
             $Resolved.CounterMap.ContainsKey($_) })
     }
     foreach ($property in $wantedProperties) {
+        # v1.8.2: a counter that hung the reader twice is
+        # permanently excluded (process lifetime); the section
+        # keeps running fast without it, property stays null.
+        try {
+            $excludeKey = "{0}|{1}|{2}" -f $Key, $InstanceName,
+                $property
+            if ($script:SharedState.FastExcludedCounters.ContainsKey(
+                    $excludeKey)) { continue }
+        } catch { }
         # One bad counter must not drop the whole section; the
         # property simply stays null for this instance.
         try {
@@ -1832,9 +1879,25 @@ function Invoke-VolatileFetch {
                 }
             }
             if ($null -ne $ageMs -and $ageMs -gt $staleLimitMs) {
-                Add-AgentWarning (("{0} の値が{1}秒前から" +
+                $staleMessage = ("{0} の値が{1}秒前から" +
                     "更新されていません。") -f $section,
-                    [Math]::Round($ageMs / 1000))
+                    [Math]::Round($ageMs / 1000)
+                # v1.8.2: name the exact counter the fast
+                # reader is stuck on, when known.
+                try {
+                    $crumb = $script:SharedState.FastBreadcrumb
+                    if ($crumb -and $crumb.Section -eq $section) {
+                        $crumbAge = [Math]::Round(
+                            ([DateTime]::UtcNow -
+                                [DateTime]$crumb.SinceUtc
+                            ).TotalSeconds)
+                        $staleMessage += (" 高速取得は {0} / {1}" +
+                            " で約{2}秒停止中です。") -f
+                            $crumb.Phase, $crumb.Counter,
+                            $crumbAge
+                    }
+                } catch { }
+                Add-AgentWarning $staleMessage
             }
         } else {
             $results[$storeKey] = @{
@@ -1959,7 +2022,8 @@ function Invoke-FastReaderLoop {
         [System.Threading.Thread]::CurrentThread.Priority =
             [System.Threading.ThreadPriority]::Normal
     } catch { }
-    $order = @("memory", "cpu", "system", "disk", "network")
+    $baseOrder = @("memory", "cpu", "system", "disk", "network")
+    $cycleCount = 0
     $enabled = @{}
     $successCycles = @{}
     foreach ($section in $order) {
@@ -1972,6 +2036,16 @@ function Invoke-FastReaderLoop {
                $FastReaderGeneration) {
         $loopStart = [DateTime]::UtcNow
         $script:SharedState.FastReaderHeartbeatUtc = [DateTime]::UtcNow
+        # v1.8.2: rotate the read order each cycle. With a fixed
+        # order, a hang in cpu starved disk/network on every
+        # restart (memory updated, the rest never did -- the
+        # v1.8.1 real-PC symptom).
+        $cycleCount++
+        $offset = $cycleCount % $baseOrder.Count
+        $order = @($baseOrder[$offset..($baseOrder.Count - 1)])
+        if ($offset -gt 0) {
+            $order += @($baseOrder[0..($offset - 1)])
+        }
         # Stage in one pending section per cycle.
         foreach ($section in $order) {
             if ($enabled[$section]) { continue }
@@ -2016,6 +2090,7 @@ function Invoke-FastReaderLoop {
                 Publish-VolatileRows -Section $section -Rows $rows `
                     -DurationMs ([long]$watch.ElapsedMilliseconds) `
                     -Source "performance-counter"
+                Set-ProducerStat -Name ("fast:" + $section)
                 $successCycles[$section] =
                     [int]$successCycles[$section] + 1
                 # A section that runs cleanly for ~60s after a
@@ -2059,6 +2134,8 @@ function Invoke-FastReaderLoop {
                     ErrorStreak = $streak
                 }
                 $successCycles[$section] = 0
+                Set-ProducerStat -Name ("fast:" + $section) `
+                    -ErrorMessage $message
             }
         }
         Set-FastBreadcrumb -Section $null -Phase $null -Counter $null
@@ -3741,7 +3818,7 @@ function Get-CpuMetrics {
     }
     $systemResult = $null
     if ($null -eq $queueLength -and $null -eq $contextSwitches) {
-        $systemResult = Get-CachedValue -Key "perfos-system" -Seconds 2 -Async -ProducerName "Produce-PerfOsSystem"
+        $systemResult = Get-CachedValue -Key "perfos-system" -Seconds 5 -Async -ProducerName "Produce-PerfOsSystem"
     }
     if ($systemResult) {
         $queueLength = $systemResult.QueueLength
@@ -3754,7 +3831,7 @@ function Get-CpuMetrics {
     # Effective clock from Processor Information performance percentage.
     # Cached for 5 seconds: this counter class is comparatively slow and
     # the clock does not need sub-second freshness.
-    $clockResult = Get-CachedValue -Key "cpu-clock" -Seconds 5 -Async -ProducerName "Produce-CpuClock" -ProducerArgs @{ MaxClockMHz = $(if ($SystemInfo -and $SystemInfo.MaxClockMHz) { [int]$SystemInfo.MaxClockMHz } else { 0 }) }
+    $clockResult = Get-CachedValue -Key "cpu-clock" -Seconds 10 -Async -ProducerName "Produce-CpuClock" -ProducerArgs @{ MaxClockMHz = $(if ($SystemInfo -and $SystemInfo.MaxClockMHz) { [int]$SystemInfo.MaxClockMHz } else { 0 }) }
     $clockMHz = $null
     if ($clockResult) { $clockMHz = $clockResult.ClockMHz }
     if ($null -eq $clockMHz -and $SystemInfo) {
@@ -3829,7 +3906,7 @@ function Get-MemoryMetrics {
         $usagePercent = [Math]::Round($usedBytes / $totalBytes * 100.0, 1)
     }
 
-    $pageFileResult = Get-CachedValue -Key "page-files" -Seconds 10 -Async -ProducerName "Produce-PageFiles"
+    $pageFileResult = Get-CachedValue -Key "page-files" -Seconds 30 -Async -ProducerName "Produce-PageFiles"
     $pageFiles = @()
     if ($pageFileResult -and $pageFileResult.PageFiles) {
         $pageFiles = @($pageFileResult.PageFiles)
@@ -3903,7 +3980,7 @@ function Get-VideoControllers {
 }
 
 function Get-GpuMetrics {
-    return Get-CachedValue -Key "gpu" -Seconds 1 -Async -ProducerName "Produce-Gpu"
+    return Get-CachedValue -Key "gpu" -Seconds 2 -Async -ProducerName "Produce-Gpu"
 }
 
 # ----------------------------------------------------------------- network
@@ -3915,7 +3992,7 @@ function Get-NetworkStatic {
 function Get-GatewayLatency {
     param([string]$Gateway)
     if ([string]::IsNullOrWhiteSpace($Gateway)) { return $null }
-    $result = Get-CachedValue -Key "gateway-ping" -Seconds 5 -Async -ProducerName "Produce-GatewayPing" -ProducerArgs @{ Gateway = $Gateway }
+    $result = Get-CachedValue -Key "gateway-ping" -Seconds 10 -Async -ProducerName "Produce-GatewayPing" -ProducerArgs @{ Gateway = $Gateway }
     if ($result) { return $result.LatencyMs }
     return $null
 }
@@ -3935,7 +4012,7 @@ function Get-NetworkMetrics {
     # Raw rate counters hold cumulative byte totals. Totals do not need
     # sub-second freshness, so they are cached for 5 seconds; the
     # formatted per-second speeds above stay realtime.
-    $rawResult = Get-CachedValue -Key "network-raw-totals" -Seconds 5 -Async -ProducerName "Produce-NetworkRawTotals"
+    $rawResult = Get-CachedValue -Key "network-raw-totals" -Seconds 10 -Async -ProducerName "Produce-NetworkRawTotals"
     if ($rawResult -and $rawResult.Map) { $rawByKey = $rawResult.Map }
 
     $adapters = New-Object System.Collections.ArrayList
@@ -4000,7 +4077,7 @@ function Get-NetworkMetrics {
         }
     }
 
-    $tcpResult = Get-CachedValue -Key "tcp-connections" -Seconds 2 -Async -ProducerName "Produce-TcpConnections"
+    $tcpResult = Get-CachedValue -Key "tcp-connections" -Seconds 5 -Async -ProducerName "Produce-TcpConnections"
 
     $gateway = $null
     if ($static) { $gateway = $static.Gateway }
@@ -4667,7 +4744,7 @@ function Get-DiskMetrics {
 # ------------------------------------------------------- processes / battery
 
 function Get-ProcessMetrics {
-    return Get-CachedValue -Key "processes" -Seconds 2 -Async -ProducerName "Produce-Processes"
+    return Get-CachedValue -Key "processes" -Seconds 3 -Async -ProducerName "Produce-Processes"
 }
 
 function Get-BatteryMetrics {
@@ -4736,7 +4813,7 @@ function Add-LhmSensorItems {
 function Get-SensorMetrics {
     # Optional LibreHardwareMonitor integration (its built-in web server).
     # Unreachable means sensors: null and no warning.
-    $result = Get-CachedValue -Key "lhm-sensors" -Seconds 2 -Async -ProducerName "Produce-LhmSensors" -AlternateMode "NoSensors" -AlternateSeconds 10
+    $result = Get-CachedValue -Key "lhm-sensors" -Seconds 3 -Async -ProducerName "Produce-LhmSensors" -AlternateMode "NoSensors" -AlternateSeconds 10
     if ($result) { return $result.Sensors }
     return $null
 }
@@ -4749,6 +4826,18 @@ function Get-MetricsJson {
     # in normal operation, so a slow collection cannot block a response.
     $now = Get-Date
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    # v1.8.2: phase breadcrumb so /api/health shows exactly
+    # where the collector is if a cycle ever stalls.
+    $setPhase = {
+        param([string]$Phase)
+        try {
+            $script:SharedState.CollectorPhase = @{
+                Phase    = $Phase
+                SinceUtc = [DateTime]::UtcNow
+            }
+        } catch { }
+    }
+    & $setPhase "system-info"
     $sectionWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $breakdown = [ordered]@{
         cpuMs = 0; memoryMs = 0; gpuMs = 0; networkMs = 0
@@ -4766,6 +4855,7 @@ function Get-MetricsJson {
     # each section's own fetch+merge time. collectionMode
     # (fast/mixed/serial) and agent.fastPath say which path
     # produced this snapshot.
+    & $setPhase "volatile-fetch"
     $prefetched = Invoke-VolatileFetch
     $collectionMode = $script:LastCollectionMode
     $script:SharedState.CollectionMode = $collectionMode
@@ -4776,12 +4866,14 @@ function Get-MetricsJson {
         }
     }
     $sectionWatch.Restart()
+    & $setPhase "cpu-merge"
     $cpu = Get-CpuMetrics -SystemInfo $systemInfo -Prefetched $prefetched
     $breakdown.cpuMs = [long]$sectionWatch.ElapsedMilliseconds +
         [long]$jobMs["cpu"]; $sectionWatch.Restart()
     $memory = Get-MemoryMetrics -SystemInfo $systemInfo -Prefetched $prefetched
     $breakdown.memoryMs = [long]$sectionWatch.ElapsedMilliseconds +
         [long]$jobMs["memory"]; $sectionWatch.Restart()
+    & $setPhase "gpu"
     $gpuResult = Get-GpuMetrics
     $breakdown.gpuMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $gpus = @()
@@ -4789,8 +4881,10 @@ function Get-MetricsJson {
     $network = Get-NetworkMetrics -Prefetched $prefetched
     $breakdown.networkMs = [long]$sectionWatch.ElapsedMilliseconds +
         [long]$jobMs["network"]; $sectionWatch.Restart()
+    & $setPhase "sensors"
     $sensors = Get-SensorMetrics
     $breakdown.sensorsMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
+    & $setPhase "disk-merge"
     $disks = @(Get-DiskMetrics -Prefetched $prefetched -Sensors $sensors)
     $breakdown.diskMs = [long]$sectionWatch.ElapsedMilliseconds +
         [long]$jobMs["diskFormatted"] + [long]$jobMs["diskRaw"]
@@ -4824,6 +4918,7 @@ function Get-MetricsJson {
         }
         $script:SharedState.DiskSummary = @($summary.ToArray())
     } catch { }
+    & $setPhase "processes"
     $processResult = Get-ProcessMetrics
     $breakdown.processMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $processes = @()
@@ -5005,6 +5100,7 @@ function Get-MetricsJson {
         }
     }
 
+    & $setPhase "json"
     $json = $metrics | ConvertTo-Json -Depth 8 -Compress
     $totalMs = [long]$stopwatch.ElapsedMilliseconds
     $json = $json.Replace('"collectionMs":"__COLLECTION_MS__"',
@@ -5151,6 +5247,21 @@ function Invoke-CollectorLoop {
             }
             if ([int]$script:SharedState.ActiveGeneration -eq
                     $myGeneration) {
+                # v1.8.2: real cycle time (assembly + publish),
+                # for /api/health and the 60s console summary.
+                $cycleMs = [long]((Get-Date) -
+                    $loopStart).TotalMilliseconds
+                $script:SharedState.CollectorCycleMs = $cycleMs
+                if ($null -eq
+                        $script:SharedState.CollectorCycleMaxMs -or
+                    $cycleMs -gt
+                        [long]$script:SharedState.CollectorCycleMaxMs) {
+                    $script:SharedState.CollectorCycleMaxMs =
+                        $cycleMs
+                }
+                $script:SharedState.CollectorPublishCount =
+                    [long]$script:SharedState.CollectorPublishCount + 1
+                Set-ProducerStat -Name "collector"
                 $script:SharedState.Json = $json
                 $script:SharedState.SnapshotUtc = [DateTime]::UtcNow
                 $script:SharedState.LastCollectionUtc =
@@ -5236,6 +5347,19 @@ function Invoke-CimWorkerLoop {
     $errorStreak = 0
     $lastFetchUtc = $null
     $freshLimitMs = [Math]::Max(2000, $script:IntervalMs * 4)
+    # v1.8.2: CIM fallback pacing. Five workers querying WMI
+    # every 500ms (plus ~10 refresh producers) saturated the
+    # WMI provider on the real PC: every query took ~270ms+
+    # and producers stalled for tens of seconds. Fallback
+    # values only need ~2s freshness; stagger the sections so
+    # they never fire in the same instant.
+    $minFetchIntervalMs = 2000
+    $lastFetchStartUtc = [DateTime]::MinValue
+    $staggerMs = switch ($Section) {
+        "cpu" { 0 } "memory" { 400 } "network" { 800 }
+        "disk" { 1200 } default { 1600 }
+    }
+    Start-Sleep -Milliseconds $staggerMs
     while (-not $script:SharedState.Stop -and
            [int]$script:SharedState.CimGeneration[$Section] -eq
                $CimGeneration) {
@@ -5283,7 +5407,11 @@ function Invoke-CimWorkerLoop {
                 }
             } catch { }
         }
-        if (-not $fastFresh) {
+        $pacedOut = (([DateTime]::UtcNow -
+            $lastFetchStartUtc).TotalMilliseconds -lt
+            $minFetchIntervalMs)
+        if (-not $fastFresh -and -not $pacedOut) {
+            $lastFetchStartUtc = [DateTime]::UtcNow
             $fetchStartUtc = [DateTime]::UtcNow
             $watch = [System.Diagnostics.Stopwatch]::StartNew()
             try {
@@ -5385,6 +5513,7 @@ function Invoke-CimWorkerLoop {
                 }
                 $errorStreak = 0
                 $lastFetchUtc = [DateTime]::UtcNow
+                Set-ProducerStat -Name ("cim:" + $Section)
                 Set-CimStatus -Section $Section `
                     -InFlightSinceUtc $null `
                     -LastFetchUtc $lastFetchUtc -ErrorMessage $null `
@@ -5423,37 +5552,16 @@ function Invoke-CimWorkerLoop {
 }
 
 function Wait-HeavyJobTurn {
-    # Duty-cycle gate for the heavy background walks (disk map
-    # scan, search index build), v1.8.1. Called at each progress
-    # tick (~500ms of work): always yields briefly, and while
-    # any volatile section is stale (>1.5s) waits in slices
-    # until it recovers (max ~2s), so scanning/indexing can
-    # never starve the 500ms volatile producers again. On the
-    # real PC v1.8.0 let both walks run flat-out at the same
-    # priority as the producers and cpu/memory/network/disk
-    # values froze for 38-178s.
-    Start-Sleep -Milliseconds 80
-    $deadline = [DateTime]::UtcNow.AddSeconds(2)
-    while ([DateTime]::UtcNow -lt $deadline -and
-           -not $script:SharedState.Stop) {
-        $stale = $false
-        foreach ($key in @("cpu", "memory", "network",
-                "diskFormatted")) {
-            try {
-                if ($script:SharedState.Volatile.ContainsKey($key)) {
-                    $entry = $script:SharedState.Volatile[$key]
-                    if ($entry.ReadUtc -and
-                        ([DateTime]::UtcNow -
-                            [DateTime]$entry.ReadUtc
-                        ).TotalMilliseconds -gt 1500) {
-                        $stale = $true
-                    }
-                }
-            } catch { }
-        }
-        if (-not $stale) { return }
-        Start-Sleep -Milliseconds 100
-    }
+    # Fixed duty-cycle gate for the heavy background walks
+    # (disk map scan, search index build), v1.8.2. The caller
+    # invokes this after ~50ms of work; we always sleep ~50ms,
+    # independent of volatile freshness. v1.8.1 waited while
+    # any section was stale, which -- with producers already
+    # stalled -- nearly stopped the walks entirely (17 files
+    # in 60s on the real PC) without fixing the producers.
+    # A bounded 50/50 duty cycle keeps WinSxS-scale walks at
+    # practical speed while leaving half the CPU to producers.
+    Start-Sleep -Milliseconds 50
 }
 
 # ------------------------------------------------------- disk treemap
@@ -5607,10 +5715,15 @@ function Invoke-DiskMapScan {
         $byteTotal = [long]0
         $skipped = [long]0
         $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        $dutyWatch = [System.Diagnostics.Stopwatch]::StartNew()
         while ($stack.Count -gt 0) {
             if ($script:SharedState.Stop -or
                 [int]$entry.Generation -ne $DiskMapGeneration) {
                 return
+            }
+            if ($dutyWatch.ElapsedMilliseconds -ge 50) {
+                $dutyWatch.Restart()
+                Wait-HeavyJobTurn
             }
             $item = $stack.Pop()
             $node = $item.Node
@@ -5618,6 +5731,13 @@ function Invoke-DiskMapScan {
             $dirTotal++
             try {
                 foreach ($file in $dir.EnumerateFiles()) {
+                    # Duty check inside huge single folders
+                    # (WinSxS) too, not just per directory.
+                    if (($fileTotal -band 511) -eq 0 -and
+                        $dutyWatch.ElapsedMilliseconds -ge 50) {
+                        $dutyWatch.Restart()
+                        Wait-HeavyJobTurn
+                    }
                     try {
                         $length = [long]$file.Length
                     } catch {
@@ -5706,7 +5826,6 @@ function Invoke-DiskMapScan {
                 }
                 $entry.SkippedDirs = $skipped
                 $entry.HeartbeatUtc = [DateTime]::UtcNow
-                Wait-HeavyJobTurn
             }
         }
         Complete-DiskMapNode -Node $root
@@ -6142,6 +6261,7 @@ function Build-SearchIndex {
     $dirTotal = [long]0
     $skipped = [long]0
     $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $dutyWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $partialPublishUtc = [DateTime]::UtcNow
     foreach ($drive in @([System.IO.DriveInfo]::GetDrives())) {
         try {
@@ -6162,10 +6282,19 @@ function Build-SearchIndex {
                     $SearchIndexGeneration) {
                 return $null
             }
+            if ($dutyWatch.ElapsedMilliseconds -ge 50) {
+                $dutyWatch.Restart()
+                Wait-HeavyJobTurn
+            }
             $dir = $stack.Pop()
             $dirTotal++
             try {
                 foreach ($file in $dir.EnumerateFiles()) {
+                    if (($fileTotal -band 511) -eq 0 -and
+                        $dutyWatch.ElapsedMilliseconds -ge 50) {
+                        $dutyWatch.Restart()
+                        Wait-HeavyJobTurn
+                    }
                     try {
                         $paths.Add($file.FullName)
                         $sizes.Add([long]$file.Length)
@@ -6246,7 +6375,6 @@ function Build-SearchIndex {
                         $state.Count = $partialPaths.Length
                     } catch { }
                 }
-                Wait-HeavyJobTurn
             }
         }
     }
@@ -6465,10 +6593,13 @@ function Get-SearchResponse {
         $state.ReindexRequested = $true
         $responseState = "indexing"
     }
+    # v1.8.2: source is always present so the UI can label
+    # where results (or the lack of them) came from.
     return [ordered]@{
         state     = $responseState
-        source    = $null
+        source    = "index"
         indexedAt = $state.IndexedAt
+        partial   = $true
         total     = 0
         truncated = $false
         results   = @()
@@ -6613,6 +6744,39 @@ function Invoke-HistoryLoop {
                         System.Collections.ArrayList
                     $lines = New-Object System.Collections.ArrayList
                     foreach ($disk in @($summary)) {
+                        # v1.8.2: never write a null-capacity
+                        # record (disk-static not ready yet).
+                        # Fill from the previous record for the
+                        # same letter when available, else skip
+                        # this disk this round and retry sooner.
+                        if ($null -eq $disk.freeBytes -or
+                            $null -eq $disk.totalBytes -or
+                            [long]$disk.totalBytes -le 0) {
+                            $prev = $null
+                            foreach ($old in
+                                    @($script:SharedState.HistoryRecords)) {
+                                if ($old.letter -eq $disk.letter -and
+                                    $null -ne $old.freeBytes -and
+                                    $null -ne $old.totalBytes) {
+                                    $prev = $old
+                                }
+                            }
+                            if ($prev) {
+                                $disk = @{
+                                    letter = $disk.letter
+                                    freeBytes = $prev.freeBytes
+                                    totalBytes = $prev.totalBytes
+                                    freePercent = $prev.freePercent
+                                    temperatureC = $disk.temperatureC
+                                    temperatureSource = $disk.temperatureSource
+                                    wearPercent = $disk.wearPercent
+                                    health = $disk.health
+                                    powerOnHours = $disk.powerOnHours
+                                }
+                            } else {
+                                continue
+                            }
+                        }
                         $record = [ordered]@{
                             t              = $nowText
                             letter         = $disk.letter
@@ -6681,9 +6845,16 @@ function Invoke-HistoryLoop {
                     $script:SharedState.HistoryState.LastRecordUtc =
                         [DateTime]::UtcNow
                     $script:SharedState.HistoryState.Error = $null
-                    $firstRecordDone = $true
-                    $nextRecordUtc =
-                        [DateTime]::UtcNow.AddHours(1)
+                    if ($newRecords.Count -eq 0) {
+                        # Nothing recordable yet; retry in 30s
+                        # instead of waiting an hour.
+                        $nextRecordUtc =
+                            [DateTime]::UtcNow.AddSeconds(30)
+                    } else {
+                        $firstRecordDone = $true
+                        $nextRecordUtc =
+                            [DateTime]::UtcNow.AddHours(1)
+                    }
                 } catch {
                     $script:SharedState.HistoryState.Error =
                         $_.Exception.Message
@@ -7211,27 +7382,63 @@ function Test-FastReaderAlive {
             ageSec  = [Math]::Round($hangAgeSec, 1)
             atUtc   = $now.ToString("o")
         }
-        $strikes = 1
-        try {
-            if ($script:SharedState.FastDisabled.ContainsKey($hangSection)) {
-                $strikes = [int]$script:SharedState.FastDisabled[$hangSection].Strikes + 1
+        # v1.8.2: if the SAME counter hangs twice, exclude
+        # just that counter permanently and keep the section
+        # on the fast path; only section-level hangs (resolve /
+        # enumerate, no counter named) disable the section.
+        $excludedCounter = $false
+        if ($counter -and $counter.Contains("/")) {
+            $hangKey = "{0}|{1}" -f $hangSection,
+                ($counter -replace "/", "|")
+            $hangCount = 1
+            try {
+                if ($script:SharedState.FastHangCounts.ContainsKey(
+                        $hangKey)) {
+                    $hangCount = [int]$script:SharedState.`
+                        FastHangCounts[$hangKey] + 1
+                }
+                $script:SharedState.FastHangCounts[$hangKey] =
+                    $hangCount
+            } catch { }
+            if ($hangCount -ge 2) {
+                try {
+                    $script:SharedState.FastExcludedCounters[
+                        $hangKey] = $now.ToString("o")
+                } catch { }
+                $excludedCounter = $true
             }
-        } catch { }
-        $disableMin = [Math]::Min(30,
-            3 * [Math]::Pow(2, $strikes - 1))
-        $script:SharedState.FastDisabled[$hangSection] = @{
-            UntilUtc = $now.AddMinutes($disableMin)
-            Strikes  = $strikes
-            Reason   = ("停止検知（{0} / {1}、約{2}秒）" -f
-                $phase, $counter, [Math]::Round($hangAgeSec))
         }
-        Write-Host ("[fastpath] 高速取得が停止しました: " +
-            "{0}（{1} / {2}、約{3}秒）。このセクションだけ" +
-            "約{4}分間CIM取得に切り替え、リーダーを約{5}秒後に" +
-            "再起動します。" -f
-            $hangSection, $phase, $counter,
-            [Math]::Round($hangAgeSec), $disableMin, $backoff) `
-            -ForegroundColor Yellow
+        if ($excludedCounter) {
+            Write-Host ("[fastpath] 高速取得が同じカウンターで" +
+                "繰り返し停止しました: {0}（{1} / {2}）。" +
+                "このカウンターだけ恒久除外し、セクションは" +
+                "高速取得を続けます。リーダーを約{3}秒後に" +
+                "再起動します。" -f
+                $hangSection, $phase, $counter, $backoff) `
+                -ForegroundColor Yellow
+        } else {
+            $strikes = 1
+            try {
+                if ($script:SharedState.FastDisabled.ContainsKey($hangSection)) {
+                    $strikes = [int]$script:SharedState.FastDisabled[$hangSection].Strikes + 1
+                }
+            } catch { }
+            $disableMin = [Math]::Min(30,
+                3 * [Math]::Pow(2, $strikes - 1))
+            $script:SharedState.FastDisabled[$hangSection] = @{
+                UntilUtc = $now.AddMinutes($disableMin)
+                Strikes  = $strikes
+                Reason   = ("停止検知（{0} / {1}、約{2}秒）" -f
+                    $phase, $counter, [Math]::Round($hangAgeSec))
+            }
+            Write-Host ("[fastpath] 高速取得が停止しました: " +
+                "{0}（{1} / {2}、約{3}秒）。このセクションだけ" +
+                "約{4}分間CIM取得に切り替え、リーダーを約{5}秒後に" +
+                "再起動します。" -f
+                $hangSection, $phase, $counter,
+                [Math]::Round($hangAgeSec), $disableMin, $backoff) `
+                -ForegroundColor Yellow
+        }
         try {
             if ($script:SharedState.FastRows.ContainsKey($hangSection)) {
                 $script:SharedState.FastRows.Remove($hangSection)
@@ -7739,12 +7946,28 @@ function Test-CollectorAlive {
             $script:CollectorLastStart).TotalSeconds
     }
     if ($null -ne $staleSec -and $staleSec -le $staleLimitSec) {
-        $script:SharedState.ConsecutiveWatchdogRestarts = 0
+        # v1.8.2: only earn the backoff back after SUSTAINED
+        # freshness (60s since the last restart). v1.8.1 reset
+        # the counter the moment one fresh snapshot appeared,
+        # so the throttle was always 10s and a collector that
+        # published once then hung restarted every ~11s --
+        # exactly the observed snapshot cadence -- each restart
+        # re-parsing this whole script in a new runspace and
+        # adding to the contention that caused the hang.
+        $sinceRestartSec = 999999
+        if ($script:SharedState.LastWatchdogRestartUtc) {
+            $sinceRestartSec = ([DateTime]::UtcNow -
+                [DateTime]$script:SharedState.LastWatchdogRestartUtc
+                ).TotalSeconds
+        }
+        if ($sinceRestartSec -gt 60) {
+            $script:SharedState.ConsecutiveWatchdogRestarts = 0
+        }
     } elseif ($null -ne $staleSec) {
         $consecutive =
             [int]$script:SharedState.ConsecutiveWatchdogRestarts
-        $throttleSec = [Math]::Min(60,
-            10 * [Math]::Pow(2, [Math]::Max(0, $consecutive - 1)))
+        $throttleSec = [Math]::Min(120,
+            15 * [Math]::Pow(2, [Math]::Max(0, $consecutive - 1)))
         $sinceRestartSec = 999999
         if ($script:SharedState.LastWatchdogRestartUtc) {
             $sinceRestartSec = ([DateTime]::UtcNow -
@@ -7855,6 +8078,7 @@ Start-SearchIndexWorker
 Start-HistoryWorker
 Start-Collector
 
+$script:LastSummaryLogUtc = [DateTime]::UtcNow
 try {
     while ($listener.IsListening) {
         $context = $null
@@ -7863,6 +8087,44 @@ try {
             # even when no client is polling (v1.6.1).
             $asyncContext = $listener.BeginGetContext($null, $null)
             while (-not $asyncContext.AsyncWaitHandle.WaitOne(1000)) {
+                # v1.8.2: one summary line per minute so the
+                # console alone shows cycle time, section ages
+                # and mode during a stall.
+                if (([DateTime]::UtcNow -
+                        $script:LastSummaryLogUtc).TotalSeconds -ge
+                        60) {
+                    $script:LastSummaryLogUtc = [DateTime]::UtcNow
+                    try {
+                        $ageParts = New-Object `
+                            System.Collections.ArrayList
+                        foreach ($ageKey in @("cpu", "memory",
+                                "network", "diskFormatted")) {
+                            $ageText = "?"
+                            if ($script:SharedState.Volatile.ContainsKey($ageKey)) {
+                                $ageText = [string][Math]::Round(
+                                    ([DateTime]::UtcNow -
+                                        [DateTime]$script:SharedState.Volatile[$ageKey].ReadUtc
+                                    ).TotalSeconds) + "s"
+                            }
+                            [void]$ageParts.Add(
+                                ("{0}={1}" -f $ageKey, $ageText))
+                        }
+                        $crumbText = ""
+                        if ($script:SharedState.FastBreadcrumb) {
+                            $crumbText = " crumb={0}/{1}/{2}" -f
+                                $script:SharedState.FastBreadcrumb.Section,
+                                $script:SharedState.FastBreadcrumb.Phase,
+                                $script:SharedState.FastBreadcrumb.Counter
+                        }
+                        Write-Host ("[summary] cycle={0}ms " +
+                            "snapshotAge={1}ms mode={2} ages: {3}{4}" -f
+                            $script:SharedState.CollectorCycleMs,
+                            (Get-SnapshotAgeMs),
+                            $script:SharedState.CollectionMode,
+                            (@($ageParts.ToArray()) -join " "),
+                            $crumbText) -ForegroundColor DarkGray
+                    } catch { }
+                }
                 Test-CollectorAlive
                 Test-FastReaderAlive
                 Test-RefresherAlive
@@ -7993,6 +8255,21 @@ try {
                              [DateTime]$script:RefreshState.LastCompletedUtc
                             ).TotalMilliseconds)
                     }
+                    $producerStatsObject = [ordered]@{}
+                    foreach ($producerName in @(
+                            $script:SharedState.ProducerStats.Keys |
+                            Sort-Object)) {
+                        $pEntry = $script:SharedState.ProducerStats[
+                            $producerName]
+                        $producerStatsObject[$producerName] =
+                            [ordered]@{
+                            lastWriteAgeMs = $(if ($pEntry.LastWriteUtc) {
+                                [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$pEntry.LastWriteUtc).TotalMilliseconds)
+                            } else { $null })
+                            loops = $pEntry.Loops
+                            lastError = $pEntry.LastError
+                        }
+                    }
                     $collectorState = $null
                     if ($script:CollectorPowerShell) {
                         $collectorState = [string]$script:CollectorPowerShell.InvocationStateInfo.State
@@ -8075,6 +8352,30 @@ try {
                             count = [int]$script:SharedState.HistoryState.Count
                             lastRecordUtc = $(if ($script:SharedState.HistoryState.LastRecordUtc) { ([DateTime]$script:SharedState.HistoryState.LastRecordUtc).ToString("o") } else { $null })
                             error = $script:SharedState.HistoryState.Error
+                        }
+                        collectorCycleMs = $script:SharedState.CollectorCycleMs
+                        collectorCycleMaxMs = $script:SharedState.CollectorCycleMaxMs
+                        collectorLastPublishAgeMs = Get-SnapshotAgeMs
+                        collectorPublishCount = [long]$script:SharedState.CollectorPublishCount
+                        collectorPhase = $(if ($script:SharedState.CollectorPhase) {
+                            [ordered]@{
+                                phase = $script:SharedState.CollectorPhase.Phase
+                                ageMs = [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.CollectorPhase.SinceUtc).TotalMilliseconds)
+                            }
+                        } else { $null })
+                        producers = $producerStatsObject
+                        fastExcludedCounters = @($script:SharedState.FastExcludedCounters.Keys)
+                        heavyJobs = [ordered]@{
+                            diskMaps = $(@(
+                                foreach ($driveLetter in @($script:SharedState.DiskMaps.Keys | Sort-Object)) {
+                                    $dmEntry = $script:SharedState.DiskMaps[$driveLetter]
+                                    $dmFiles = $null
+                                    if ($dmEntry.Progress) { $dmFiles = $dmEntry.Progress.files }
+                                    "{0}={1} files={2}" -f $driveLetter, $dmEntry.State, $dmFiles
+                                }) -join "; ")
+                            searchState = [string]$script:SharedState.SearchState.State
+                            searchCount = [long]$script:SharedState.SearchState.Count
+                            searchProgress = $script:SharedState.SearchState.Progress
                         }
                         watchdogRestarts = [int]$script:SharedState.WatchdogRestarts
                         consecutiveWatchdogRestarts = [int]$script:SharedState.ConsecutiveWatchdogRestarts

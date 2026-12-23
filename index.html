@@ -2173,7 +2173,8 @@ function updateSearchUI() {
     const shownCount = progCount != null && progCount > 0 ? progCount : st.count;
     status.textContent = `インデックス構築中… ${shownCount != null ? Number(shownCount).toLocaleString() + " 件" : ""}` +
       (prog && prog.currentPath ? `（${prog.currentPath}）` : "") +
-      (st.partial ? " 構築済み分で検索できます。" : " 完了後に検索できます。");
+      ` ・ ${st.partial ? "構築中の部分インデックス" : searchSourceLabel(st.source)}` +
+      (st.partial ? "（構築済み分で検索できます）" : "（完了後に検索できます）");
   } else if (st && st.state === "unavailable") {
     status.textContent = "検索インデックスが利用できません。「インデックス再構築」で作成できます。";
   } else if (d) {
@@ -2190,7 +2191,7 @@ function updateSearchUI() {
   }
   if (!d || !(d.results || []).length) {
     results.innerHTML = d && sr.q.trim()
-      ? `<div class="tm-empty">「${esc(sr.q.trim())}」に一致するファイルはありませんでした。</div>` : "";
+      ? `<div class="tm-empty">「${esc(sr.q.trim())}」は${d.partial || d.state === "indexing" ? "構築済みの範囲では" : ""}見つかりませんでした。${d.partial || d.state === "indexing" ? "インデックス構築が終わると全体から検索できます。" : ""}</div>` : "";
     return;
   }
   results.innerHTML = `<div class="search-wrap"><table>
@@ -2224,7 +2225,8 @@ function updateHistoryUI() {
     body.innerHTML = "";
     return;
   }
-  const records = (hs.data && hs.data.records) || [];
+  const records = ((hs.data && hs.data.records) || [])
+    .filter((r) => r && r.letter && r.freeBytes != null && r.totalBytes != null && r.freePercent != null);
   const th = (hs.data && hs.data.thresholds) || {};
   status.textContent = `直近${hs.days}日 ・ 記録 ${records.length.toLocaleString()} 件` +
     (th.warnFreePercent != null ? ` ・ 警告 空き${th.warnFreePercent}%未満 / 重大 ${th.critFreePercent ?? "—"}%未満` : "") +
