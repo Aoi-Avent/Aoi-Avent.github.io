@@ -10,8 +10,8 @@ v1.5.0からは、重い項目（smartctl、ストレージ構成、イベント
 
 v1.6.0からは、収集周期内で毎回取得する揮発性カウンター5件（CPU・メモリ・ネットワーク・ディスク速度・ディスクレイテンシ）も常駐スレッド4本で**並列取得**するようになりました。各クエリが約280msかかる環境では直列だと約1.1秒積み上がっていましたが、並列化で最も遅い1件＋マージ程度（数百ms）まで縮む想定です。並列取得に失敗した項目は従来の直列取得へ自動で切り替わり、表示は止まりません。
 v1.6.1ではフリーズ対策を強化しました。並列取得全体に締切（最大2.5秒）があり、タイムアウトしたワーカーは待たずに放棄して前回値を表示し、60秒間は直列取得に切り替えます（3回タイムアウトすると並列取得を無効化）。スナップショットが10秒更新されなければウォッチドッグがコレクターを放棄・再起動して直列取得に切り替えるため、固まったまま放置されることはありません。起動直後は主要項目（ディスク静的情報・プロセス・センサー等）が揃うまで最大5秒待ってから最初のスナップショットを公開するので、初回から「状態不明」だらけにはなりません。`/api/health` にはコレクター状態・最終収集時刻・再起動回数・collectionMode・プール状態が入り、停止や再起動はコンソールにも `[watchdog]` として出力されます。
-v1.6.1ではフリーズ対策を強化しました。並列取得全体に締切（最大2.5秒）があり、タイムアウトしたワーカーは待たずに放棄して前回値を表示し、60秒間は直列取得に切り替えます（3回タイムアウトすると並列取得を無効化）。スナップショットが10秒更新されなければウォッチドッグがコレクターを放棄・再起動して直列取得に切り替えるため、固まったまま放置されることはありません。起動直後は主要項目（ディスク静的情報・プロセス・センサー等）が揃うまで最大5秒待ってから最初のスナップショットを公開するので、初回から「状態不明」だらけにはなりません。`/api/health` にはコレクター状態・最終収集時刻・再起動回数・collectionMode・プール状態が入り、停止や再起動はコンソールにも `[watchdog]` として出力されます。
-v1.6.1ではフリーズ対策を強化しました。並列取得全体に締切（最大2.5秒）があり、タイムアウトしたワーカーは待たずに放棄して前回値を表示し、60秒間は直列取得に切り替えます（3回タイムアウトすると並列取得を無効化）。スナップショットが10秒更新されなければウォッチドッグがコレクターを放棄・再起動して直列取得に切り替えるため、固まったまま放置されることはありません。起動直後は主要項目（ディスク静的情報・プロセス・センサー等）が揃うまで最大5秒待ってから最初のスナップショットを公開するので、初回から「状態不明」だらけにはなりません。`/api/health` にはコレクター状態・最終収集時刻・再起動回数・collectionMode・プール状態が入り、停止や再起動はコンソールにも `[watchdog]` として出力されます。
+
+v1.7.0からは、揮発性カウンター（CPU・メモリ・ネットワーク・ディスク）をWMI/CIMではなく **.NET PerformanceCounter の直接読み取り**（常駐オブジェクトの `NextValue()`）で取得するようになりました。CIMクエリ1件約280ms・収集全体約1.1秒だった環境でも、収集全体100ms以下・エージェントCPU使用率1%未満級を想定しています。日本語Windowsのローカライズ名にも対応し、解決できないセクションだけ従来の直列CIM取得へ自動で切り替わります。どの経路で取れているかは `agent.collectionMode`（`fast` / `mixed` / `serial`）と `agent.fastPath`（セクション別）で確認できます。また、USB HDDケース向けにsmartctlのデバイス種別（既定→`sat`→`usbjmicron`→`usbsunplus`→`usbcypress`）を順に試すようになり、成功した種別は台ごとに記憶されます。
 
 ## 導入手順
 
@@ -78,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 
 どちらも必須ではなく、無い場合は該当項目がnullになるだけで警告も出ません。
 
-- **smartmontools（SMART生属性）**：[smartmontools](https://www.smartmontools.org/) を導入し、`smartctl.exe` がPATHにあるか `C:\Program Files\smartmontools\bin` にあれば、60秒ごとに各ディスクのSMART属性テーブル（ATA）／NVMeヘルス情報（温度・消耗率・電源投入時間・メディアエラー等）を `disks[].smart` に返します。1台あたりのタイムアウトは3秒で、取得に失敗した台（SMARTに応答しないUSBケース等）は10分間再試行を抑制し、前回取得できた属性を表示し続けます。管理者権限が無いと取得できない場合があります。
+- **smartmontools（SMART生属性）**：[smartmontools](https://www.smartmontools.org/) を導入し、`smartctl.exe` がPATHにあるか `C:\Program Files\smartmontools\bin` にあれば、60秒ごとに各ディスクのSMART属性テーブル（ATA）／NVMeヘルス情報（温度・消耗率・電源投入時間・メディアエラー等）を `disks[].smart` に返します。1回の試行のタイムアウトは3秒で、USB HDDケース向けにデバイス種別（既定→`sat`→`usbjmicron`→`usbsunplus`→`usbcypress`、成功した種別を台ごとに記憶）を順に試します（1台あたりの試行全体にも上限があります）。取得に失敗した台（SMARTに応答しないUSBケース等）は10分間再試行を抑制し、前回取得できた属性を表示し続けます。管理者権限が無いと取得できない場合があります。
 - **LibreHardwareMonitor（CPU温度・ファン・電圧など）**：[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) を起動し、Options → Remote Web Server を有効化（ポート8085）すると、`http://127.0.0.1:8085/data.json` から温度・ファン回転数・電圧・電力などのセンサーを `sensors` に平坦化して返します。エージェントは2秒キャッシュ・短いタイムアウトで読みに行きます。起動していない間は再試行を10秒間隔に落とすため負荷はほぼありません（起動してから表示まで最大10秒ほどかかる場合があります）。
 
 取得できないもの：
@@ -93,7 +93,7 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 
 - 収集は背景スレッドで既定約0.5秒ごと（`-IntervalMs` で変更可）に行われ、`/api/metrics` は最新スナップショットを即返します。1回の収集が目標周期を超えた場合は、待たずに次の収集へ進みます。
 - 起動直後、最初のスナップショットができる前は、`/api/metrics` は **503**（`{"error":"warming_up",...}`）を返します。`/api/health` はこの間も `ok` を返し、`snapshotReady` で準備状態が分かります。
-- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）、`agent.asyncRefreshMs` / `agent.asyncRefreshKey` は裏で最後に完了した重い項目の更新にかかった時間と項目名、`agent.asyncPendingCount` は更新待ち・更新中の項目数です（v1.5.0〜）。`agent.collectionMode` はその収集が揮発性カウンターを並列取得したか（`parallel`）直列取得したか（`serial`）を示します（v1.6.0〜）。並列時はcpu/memory/network/diskの各セクション時間が重なって進むため、`collectionBreakdown` の合計が `collectionMs`（実時間）を超えることがあります。`/api/health` にも同じ非同期更新の状態が入ります。
+- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）、`agent.asyncRefreshMs` / `agent.asyncRefreshKey` は裏で最後に完了した重い項目の更新にかかった時間と項目名、`agent.asyncPendingCount` は更新待ち・更新中の項目数です（v1.5.0〜）。`agent.collectionMode` は揮発性カウンターの取得経路（全セクション高速経路なら `fast`、一部だけなら `mixed`、全て直列CIMなら `serial`、v1.7.0〜）を示し、`agent.fastPath` にセクション別（cpu / memory / network / disk）の経路（`performance-counter` / `cim`）が入ります。`/api/health` にも `fastPath` が入ります。`/api/health` にも同じ非同期更新の状態が入ります。
 - 背景収集でエラーが起きた場合は前回のスナップショットを返し続け、理由が `agent.warnings` の先頭に入ります。収集スレッド自体が死んだ場合は自動で再起動を試み、それでも開始できない場合は同期収集モード（応答は遅くなりますが表示は継続）に切り替わります。
 
 ## 収集間隔の変更（v1.3.0〜）
@@ -151,7 +151,7 @@ netsh http add urlacl url=http://127.0.0.1:17321/ user=$env:USERNAME
 
 項目ごとの更新間隔は、ディスク構成・ネットワーク構成・システム情報・ビデオコントローラー・ストレージ信頼性情報・SMART 60秒、GPU約1秒、プロセス・TCP接続数・システムカウンター約2秒、センサー約2秒（LibreHardwareMonitor未起動時は10秒間隔で再試行）、ネットワーク累計・ゲートウェイPing・CPU実効クロック5秒、ページファイル10秒です。これらはすべて裏のスレッドで更新されるため、期限切れの回でも収集周期は止まらず、前回値が表示され続けます（表示が最大で更新間隔＋取得時間ぶん古くなる代わりに、鮮度が安定します）。
 
-収集周期の中で毎回取得するのは、CPU使用率・メモリ・ネットワーク速度・ディスク速度／レイテンシのパフォーマンスカウンター5件とJSON化だけです。v1.6.0からはこの5件を並列取得するため、`agent.collectionMs` は最も遅いカウンター1件分＋マージ程度（数百ms以下）に収まる想定で、どのセクションが重いかは `agent.collectionBreakdown`、裏の更新で重い項目は `agent.asyncRefreshMs` / `agent.asyncRefreshKey` で確認できます。
+収集周期の中で毎回取得するのは、CPU使用率・メモリ・ネットワーク速度・ディスク速度／レイテンシのパフォーマンスカウンターとJSON化だけです。v1.7.0からはこれらをPerformanceCounter直接読み取りで取得するため、`agent.collectionMs` は100ms以下に収まる想定で、どのセクションが重いかは `agent.collectionBreakdown`、取得経路は `agent.collectionMode` / `agent.fastPath`、裏の更新で重い項目は `agent.asyncRefreshMs` / `agent.asyncRefreshKey` で確認できます。
 
 ### ディスクのモデル名・容量が出ない
 

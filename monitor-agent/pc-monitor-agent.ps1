@@ -31,7 +31,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.6.1"
+$AgentVersion = "1.7.0"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -57,6 +57,7 @@ if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
         CollectorHeartbeatUtc = $null
         LastCollectionUtc = $null
         CollectionMode    = $null
+        FastPath          = $null
         PoolState         = $null
         WatchdogRestarts  = 0
         ConsecutiveWatchdogRestarts = 0
@@ -95,7 +96,7 @@ try { $script:SharedState.Refresh = $script:RefreshState } catch { }
 foreach ($pair in @(
     @("ActiveGeneration", 0), @("ForceSerial", $false),
     @("CollectorHeartbeatUtc", $null), @("LastCollectionUtc", $null),
-    @("CollectionMode", $null), @("PoolState", $null),
+    @("CollectionMode", $null), @("FastPath", $null), @("PoolState", $null),
     @("WatchdogRestarts", 0), @("ConsecutiveWatchdogRestarts", 0),
     @("LastWatchdogRestartUtc", $null))) {
     if (-not $script:SharedState.ContainsKey($pair[0])) {
@@ -459,100 +460,45 @@ function Get-CimInstances {
 }
 
 
-# ------------------------------------------------ volatile parallel fetch
-# The five per-cycle performance-counter queries (CPU / memory /
-# network / disk formatted / disk raw) each cost ~280ms through WMI
-# on the reference PC, so serially they stacked up to ~1.1s per
-# collection even though every heavy item is already off-cycle
-# (v1.5.0). They are independent, so they now run concurrently on a
-# resident runspace pool (4 workers; the two disk queries share one
-# worker because the PerfDisk provider refresh is shared anyway).
-# Each pool runspace keeps its own CimSession in a global variable.
-# Workers return plain hashtables of primitive values, never live
-# CIM objects, so nothing WMI-bound crosses runspaces.
-# Any failure (pool cannot start, worker error/timeout) falls back
-# to the previous serial Get-CimInstances path for that section, so
-# display never stops; repeated pool failures disable parallelism
-# for the rest of the process instead of churning runspaces.
-$script:VolatilePool = $null
-$script:VolatileParallelDisabled = $false
-$script:VolatileParallelFailures = 0
-$script:VolatileParallelDisabledUntil = [DateTime]::MinValue
-$script:VolatileTimeouts = 0
-# Last good instances per volatile section, so a timed-out cycle
-# shows the previous values instead of blanks or a serial retry
-# against the same possibly-hung WMI provider.
+# ------------------------------------------------- volatile fast path
+# v1.7.0: the per-cycle volatile counters (CPU / memory / network /
+# disk) are read directly through .NET
+# System.Diagnostics.PerformanceCounter instead of WMI/CIM. On the
+# reference PC one CIM performance query costs ~280ms and parallel
+# CIM timed out into serial cooldown (~1.1s per collection, agent
+# CPU 5-6%); resident PerformanceCounter objects cost microseconds
+# per NextValue(), so a whole collection should fit in <100ms.
+# Counter objects are created once, warmed up (the first NextValue
+# of a rate counter is 0), kept resident, and only re-enumerated
+# every 30s to follow instance changes (USB plug/unplug); vanished
+# instances are disposed.
+#
+# Localization: category/counter names are localized on Japanese
+# Windows, so resolution tries the English names first and then
+# known Japanese candidates, matching against the names the
+# category actually exposes. A section that cannot be resolved (or
+# throws while reading) falls back to the previous serial CIM
+# query for that section only; display never stops and no item is
+# dropped. agent.fastPath / agent.collectionMode say which path
+# produced each section. System.Diagnostics is part of the .NET
+# Framework shipped with Windows PowerShell 5.1, so no Add-Type or
+# extra assembly load is needed.
+$script:FastSections = @{}
+$script:FastSystemValues = $null
+$script:FastSystemUtc = [DateTime]::MinValue
+$script:FastPathMap = [ordered]@{
+    cpu = "cim"; memory = "cim"; network = "cim"; disk = "cim"
+}
+$script:LastCollectionMode = "serial"
+$script:ForceSerialSeenUtc = $null
+# Last good instances per volatile section, so a failed cycle shows
+# the previous values instead of blanks.
 $script:LastVolatile = @{}
 
-$script:VolatileWorkerScript = @'
-param($Jobs)
-try {
-    [System.Threading.Thread]::CurrentThread.Priority =
-        [System.Threading.ThreadPriority]::BelowNormal
-} catch { }
-$results = @{}
-foreach ($job in @($Jobs)) {
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    try {
-        $queryParams = @{
-            ClassName   = [string]$job.ClassName
-            Property    = @($job.Property)
-            ErrorAction = "Stop"
-        }
-        $instances = $null
-        if (-not $global:AoiVolatileCimBroken) {
-            try {
-                if (-not $global:AoiVolatileCimSession) {
-                    $global:AoiVolatileCimSession =
-                        New-CimSession -ErrorAction Stop
-                }
-                $instances = @(Get-CimInstance @queryParams `
-                    -CimSession $global:AoiVolatileCimSession)
-            } catch {
-                $instances = @(Get-CimInstance @queryParams)
-                $global:AoiVolatileCimBroken = $true
-                if ($global:AoiVolatileCimSession) {
-                    try {
-                        Remove-CimSession $global:AoiVolatileCimSession `
-                            -ErrorAction SilentlyContinue
-                    } catch { }
-                    $global:AoiVolatileCimSession = $null
-                }
-            }
-        } else {
-            $instances = @(Get-CimInstance @queryParams)
-        }
-        $rows = New-Object System.Collections.ArrayList
-        foreach ($instance in $instances) {
-            $row = @{}
-            foreach ($name in @($job.Property)) {
-                try { $row[$name] = $instance.$name }
-                catch { $row[$name] = $null }
-            }
-            [void]$rows.Add($row)
-        }
-        $watch.Stop()
-        $results[[string]$job.Key] = @{
-            Instances  = @($rows.ToArray())
-            DurationMs = [long]$watch.ElapsedMilliseconds
-            Error      = $null
-        }
-    } catch {
-        $watch.Stop()
-        $results[[string]$job.Key] = @{
-            Instances  = @()
-            DurationMs = [long]$watch.ElapsedMilliseconds
-            Error      = $_.Exception.Message
-        }
-    }
-}
-return $results
-'@
-
 function Get-VolatileJobDefinitions {
-    # Single source of truth for the per-cycle queries, shared by the
-    # parallel fetch and the serial fallback so both request exactly
-    # the same classes/properties.
+    # CIM fallback queries: exactly the classes/properties the
+    # serial path has always requested, so fallback display items
+    # and precision are unchanged.
     return @(
         @{ Key = "cpu"; ClassName = "Win32_PerfFormattedData_PerfOS_Processor"
            Property = @("Name","PercentProcessorTime","PercentUserTime","PercentPrivilegedTime","PercentInterruptTime","PercentDPCTime") },
@@ -567,195 +513,455 @@ function Get-VolatileJobDefinitions {
     )
 }
 
-function Invoke-VolatileParallelFetch {
-    # Runs the volatile queries concurrently under ONE deadline for
-    # the whole fetch. Returns Key -> @{ Instances; DurationMs;
-    # Error; Timeout }, or $null when parallelism is
-    # unavailable/disabled (caller then uses the serial path).
-    #
-    # v1.6.1 freeze fix: on timeout we must NOT call
-    # PowerShell.Stop(), RunspacePool.Close()/Dispose() or
-    # PowerShell.Dispose() on the unfinished workers. All of those
-    # wait synchronously for the pipeline, and a pipeline stuck in
-    # a native WMI call may never answer -- that is how the
-    # collector itself froze in v1.6.0 (first snapshot published,
-    # then nothing; the runspace still reported "Running", so the
-    # old dead-only watchdog never fired). Instead the unfinished
-    # workers and their pool are abandoned (BeginStop is requested
-    # but never awaited), parallelism cools down for 60s, and the
-    # section falls back to its previous value for this cycle.
-    if ($script:SharedState.ForceSerial) {
-        $script:SharedState.PoolState = "disabled-force-serial"
-        return $null
-    }
-    if ($script:VolatileParallelDisabled) {
-        $script:SharedState.PoolState = "disabled"
-        return $null
-    }
-    if ([DateTime]::UtcNow -lt $script:VolatileParallelDisabledUntil) {
-        $script:SharedState.PoolState = "cooldown"
-        return $null
-    }
-    $definitions = Get-VolatileJobDefinitions
-    $groups = @(
-        @($definitions | Where-Object { $_.Key -eq "cpu" }),
-        @($definitions | Where-Object { $_.Key -eq "memory" }),
-        @($definitions | Where-Object { $_.Key -eq "network" }),
-        @($definitions | Where-Object { $_.Key -like "disk*" })
-    )
-    # Whole-fetch deadline: generous vs the observed ~300-470ms,
-    # but one collection must never occupy the collector for long.
-    $deadlineMs = [Math]::Min(2500,
-        [Math]::Max(1200, $script:IntervalMs * 4))
-    try {
-        if (-not $script:VolatilePool) {
-            $script:VolatilePool =
-                [runspacefactory]::CreateRunspacePool(1, 4)
-            $script:VolatilePool.Open()
-        }
-        $script:SharedState.PoolState = "running"
-        $pending = New-Object System.Collections.ArrayList
-        foreach ($group in $groups) {
-            $worker = [powershell]::Create()
-            $worker.RunspacePool = $script:VolatilePool
-            [void]$worker.AddScript($script:VolatileWorkerScript).
-                AddArgument(@($group))
-            [void]$pending.Add(@{
-                PowerShell = $worker
-                Async      = $worker.BeginInvoke()
-                Keys       = @($group | ForEach-Object { $_.Key })
-                Done       = $false
-            })
-        }
-        $results = @{}
-        $hadError = $false
-        $timedOut = $false
-        $fetchWatch = [System.Diagnostics.Stopwatch]::StartNew()
-        while ($true) {
-            $open = @($pending | Where-Object { -not $_.Done })
-            if ($open.Count -eq 0) { break }
-            $remaining = $deadlineMs - $fetchWatch.ElapsedMilliseconds
-            if ($remaining -le 0) { $timedOut = $true; break }
-            $handles = @($open | ForEach-Object {
-                $_.Async.AsyncWaitHandle })
-            $index = [System.Threading.WaitHandle]::WaitAny(
-                [System.Threading.WaitHandle[]]$handles,
-                [int]$remaining)
-            if ($index -eq [System.Threading.WaitHandle]::WaitTimeout) {
-                $timedOut = $true
-                break
-            }
-            $entry = $open[$index]
-            $entry.Done = $true
-            try {
-                $output = @($entry.PowerShell.EndInvoke($entry.Async))
-                $map = $null
-                if ($output.Count -gt 0) { $map = $output[0] }
-                foreach ($key in $entry.Keys) {
-                    if ($map -and $map.ContainsKey($key)) {
-                        $results[$key] = $map[$key]
-                        $results[$key].Timeout = $false
-                        if ($map[$key].Error) { $hadError = $true }
-                    } else {
-                        $results[$key] = @{
-                            Instances = @(); DurationMs = 0
-                            Error = "並列ワーカーから結果が返りませんでした"
-                            Timeout = $false
-                        }
-                        $hadError = $true
-                    }
-                }
-            } catch {
-                $hadError = $true
-                foreach ($key in $entry.Keys) {
-                    if (-not $results.ContainsKey($key)) {
-                        $results[$key] = @{
-                            Instances = @(); DurationMs = 0
-                            Error = $_.Exception.Message
-                            Timeout = $false
-                        }
-                    }
-                }
-            } finally {
-                # Pipeline already finished: Dispose cannot block.
-                try { $entry.PowerShell.Dispose() } catch { }
+function Get-FastCounterSpecs {
+    # Property name (same as the CIM row property) -> candidate
+    # counter names, English first, then known Japanese names.
+    return @{
+        cpu = @{
+            Categories = @("Processor", "プロセッサ",
+                "Processor Information", "プロセッサ情報")
+            Multi = $true
+            Required = @("PercentProcessorTime")
+            Counters = [ordered]@{
+                PercentProcessorTime = @("% Processor Time", "% プロセッサ時間")
+                PercentUserTime = @("% User Time", "% ユーザー時間")
+                PercentPrivilegedTime = @("% Privileged Time", "% 特権時間")
+                PercentInterruptTime = @("% Interrupt Time", "% 割り込み時間")
+                PercentDPCTime = @("% DPC Time", "% DPC 時間")
             }
         }
-        if ($timedOut) {
-            $script:VolatileTimeouts++
-            $script:VolatileParallelFailures++
-            foreach ($entry in @($pending | Where-Object {
-                -not $_.Done })) {
-                foreach ($key in $entry.Keys) {
-                    $results[$key] = @{
-                        Instances = @()
-                        DurationMs = [long]$fetchWatch.ElapsedMilliseconds
-                        Error = "揮発性カウンター取得がタイムアウトしました（前回値を使用）"
-                        Timeout = $true
-                    }
-                }
-                # Abandon, never wait: request stop asynchronously
-                # and drop every reference to worker and pool.
-                try {
-                    [void]$entry.PowerShell.BeginStop($null, $null)
-                } catch { }
+        memory = @{
+            Categories = @("Memory", "メモリ")
+            Multi = $false
+            Required = @("AvailableBytes")
+            Counters = [ordered]@{
+                AvailableBytes = @("Available Bytes", "使用可能バイト数")
+                CommittedBytes = @("Committed Bytes", "コミット済みバイト数")
+                CommitLimit = @("Commit Limit", "コミット制限")
+                CacheBytes = @("Cache Bytes", "キャッシュ バイト数")
+                PageFaultsPersec = @("Page Faults/sec", "ページ フォルト/秒")
+                PagesPersec = @("Pages/sec", "ページ/秒")
+                PoolPagedBytes = @("Pool Paged Bytes", "プール ページ バイト数")
+                PoolNonpagedBytes = @("Pool Nonpaged Bytes", "プール非ページ バイト数")
+                StandbyCacheNormalPriorityBytes = @("Standby Cache Normal Priority Bytes", "スタンバイ キャッシュ通常優先度バイト数")
+                StandbyCacheReserveBytes = @("Standby Cache Reserve Bytes", "スタンバイ キャッシュ予備バイト数")
+                StandbyCacheCoreBytes = @("Standby Cache Core Bytes", "スタンバイ キャッシュ コア バイト数")
+                ModifiedPageListBytes = @("Modified Page List Bytes", "変更ページ リスト バイト数")
+                FreeAndZeroPageListBytes = @("Free & Zero Page List Bytes", "空きおよびゼロ ページ リスト バイト数")
             }
-            $script:VolatilePool = $null
-            $script:VolatileParallelDisabledUntil =
-                [DateTime]::UtcNow.AddSeconds(60)
-            $script:SharedState.PoolState = "abandoned-timeout"
-            if ($script:VolatileTimeouts -ge 3) {
-                $script:VolatileParallelDisabled = $true
-                $script:SharedState.PoolState = "disabled"
+        }
+        network = @{
+            Categories = @("Network Interface", "ネットワーク インターフェイス")
+            Multi = $true
+            Required = @("BytesReceivedPersec", "BytesSentPersec")
+            Counters = [ordered]@{
+                BytesReceivedPersec = @("Bytes Received/sec", "受信バイト数/秒")
+                BytesSentPersec = @("Bytes Sent/sec", "送信バイト数/秒")
+                PacketsReceivedPersec = @("Packets Received/sec", "受信パケット数/秒")
+                PacketsSentPersec = @("Packets Sent/sec", "送信パケット数/秒")
+                PacketsReceivedErrors = @("Packets Received Errors", "受信パケット エラー数")
+                PacketsOutboundErrors = @("Packets Outbound Errors", "送信パケット エラー数")
+                PacketsReceivedDiscarded = @("Packets Received Discarded", "破棄された受信パケット数")
+                PacketsOutboundDiscarded = @("Packets Outbound Discarded", "破棄された送信パケット数")
+                CurrentBandwidth = @("Current Bandwidth", "現在の帯域幅")
             }
-            Add-AgentWarning ("揮発性カウンターの並列取得が" +
-                "$deadlineMs msでタイムアウトしました。" +
-                "前回値を表示し、60秒間は直列取得に切り替えます。")
-            try {
-                Write-Host ("[watchdog] 並列取得タイムアウト" +
-                    "（$($script:VolatileTimeouts)回目）。" +
-                    "ワーカーを放棄し60秒間直列取得します。") `
-                    -ForegroundColor Yellow
-            } catch { }
-            return $results
         }
-        if ($hadError) {
-            $script:VolatileParallelFailures++
-            if ($script:VolatileParallelFailures -ge 3) {
-                $script:VolatileParallelDisabled = $true
-                $script:SharedState.PoolState = "disabled"
-                # Every pipeline finished, so closing cannot block.
-                if ($script:VolatilePool) {
-                    try { $script:VolatilePool.Close() } catch { }
-                    try { $script:VolatilePool.Dispose() } catch { }
-                    $script:VolatilePool = $null
-                }
+        disk = @{
+            Categories = @("PhysicalDisk", "物理ディスク")
+            Multi = $true
+            Required = @("PercentDiskTime")
+            Counters = [ordered]@{
+                PercentDiskTime = @("% Disk Time", "% ディスク時間")
+                PercentIdleTime = @("% Idle Time", "% アイドル時間")
+                DiskReadBytesPersec = @("Disk Read Bytes/sec", "ディスク読み取りバイト数/秒")
+                DiskWriteBytesPersec = @("Disk Write Bytes/sec", "ディスク書き込みバイト数/秒")
+                DiskReadsPersec = @("Disk Reads/sec", "ディスク読み取り数/秒")
+                DiskWritesPersec = @("Disk Writes/sec", "ディスク書き込み数/秒")
+                CurrentDiskQueueLength = @("Current Disk Queue Length", "現在のディスク キューの長さ")
+                AvgDiskBytesPerTransfer = @("Avg. Disk Bytes/Transfer", "平均ディスク バイト数/転送")
+                AvgDiskReadQueueLength = @("Avg. Disk Read Queue Length", "平均ディスク読み取りキューの長さ")
+                AvgDiskWriteQueueLength = @("Avg. Disk Write Queue Length", "平均ディスク書き込みキューの長さ")
+                SplitIOPerSec = @("Split IO/sec", "分割 I/O/秒")
+                AvgDisksecPerRead = @("Avg. Disk sec/Read", "平均ディスク秒数/読み取り")
+                AvgDisksecPerWrite = @("Avg. Disk sec/Write", "平均ディスク秒数/書き込み")
             }
-        } else {
-            $script:VolatileParallelFailures = 0
         }
-        return $results
-    } catch {
-        $script:VolatileParallelFailures++
-        if ($script:VolatileParallelFailures -ge 3) {
-            $script:VolatileParallelDisabled = $true
+        system = @{
+            Categories = @("System", "システム")
+            Multi = $false
+            Required = @()
+            Counters = [ordered]@{
+                ProcessorQueueLength = @("Processor Queue Length", "プロセッサ キューの長さ")
+                Processes = @("Processes", "プロセス数", "プロセス")
+                Threads = @("Threads", "スレッド数", "スレッド")
+                ContextSwitchesPersec = @("Context Switches/sec", "コンテキスト スイッチ/秒")
+                SystemCallsPersec = @("System Calls/sec", "システム コール/秒")
+            }
         }
-        # Do not Close/Dispose the pool here either: pipelines may
-        # still be running on it. Dropping the reference is enough.
-        $script:VolatilePool = $null
-        $script:SharedState.PoolState = "error"
-        return $null
     }
 }
 
+function Resolve-FastSection {
+    # Find a category whose exposed counter names cover the
+    # required properties. Returns @{ CategoryName; CounterMap }
+    # or $null when nothing matches (caller falls back to CIM).
+    param([string]$Key, $Spec)
+    foreach ($categoryName in @($Spec.Categories)) {
+        try {
+            if (-not [System.Diagnostics.PerformanceCounterCategory]::Exists($categoryName)) {
+                continue
+            }
+            $category = New-Object `
+                System.Diagnostics.PerformanceCounterCategory($categoryName)
+            $instanceNames = @("")
+            if ($Spec.Multi) {
+                $instanceNames = @($category.GetInstanceNames())
+                if ($instanceNames.Count -eq 0) { continue }
+            }
+            $sample = $null
+            if ($Spec.Multi) {
+                $sample = @($category.GetCounters($instanceNames[0]))
+            } else {
+                $sample = @($category.GetCounters())
+            }
+            $available = @{}
+            foreach ($counter in $sample) {
+                $available[[string]$counter.CounterName] = $true
+                try { $counter.Dispose() } catch { }
+            }
+            $counterMap = @{}
+            foreach ($property in $Spec.Counters.Keys) {
+                foreach ($candidate in @($Spec.Counters[$property])) {
+                    if ($available.ContainsKey($candidate)) {
+                        $counterMap[$property] = $candidate
+                        break
+                    }
+                }
+            }
+            $missingRequired = $false
+            foreach ($required in @($Spec.Required)) {
+                if (-not $counterMap.ContainsKey($required)) {
+                    $missingRequired = $true
+                }
+            }
+            if ($missingRequired) { continue }
+            if ($counterMap.Count -eq 0) { continue }
+            return @{
+                CategoryName = $categoryName
+                CounterMap   = $counterMap
+            }
+        } catch {
+            continue
+        }
+    }
+    return $null
+}
+
+function New-FastInstanceCounters {
+    param($Resolved, [string]$InstanceName, [string[]]$Properties)
+    $counters = @{}
+    $wantedProperties = @($Resolved.CounterMap.Keys)
+    if ($Properties -and $Properties.Count -gt 0) {
+        $wantedProperties = @($Properties | Where-Object {
+            $Resolved.CounterMap.ContainsKey($_) })
+    }
+    foreach ($property in $wantedProperties) {
+        if ([string]::IsNullOrEmpty($InstanceName)) {
+            $counter = New-Object System.Diagnostics.PerformanceCounter(
+                $Resolved.CategoryName, $Resolved.CounterMap[$property], $true)
+        } else {
+            $counter = New-Object System.Diagnostics.PerformanceCounter(
+                $Resolved.CategoryName, $Resolved.CounterMap[$property],
+                $InstanceName, $true)
+        }
+        # Warmup: rate counters return 0 on the first NextValue.
+        try { [void]$counter.NextValue() } catch { }
+        $counters[$property] = $counter
+    }
+    return $counters
+}
+
+function Clear-FastSectionCounters {
+    param($State)
+    if (-not $State) { return }
+    foreach ($instanceName in @($State.InstanceCounters.Keys)) {
+        foreach ($property in @($State.InstanceCounters[$instanceName].Keys)) {
+            try { $State.InstanceCounters[$instanceName][$property].Dispose() }
+            catch { }
+        }
+    }
+    $State.InstanceCounters = @{}
+    $State.LastEnumerateUtc = [DateTime]::MinValue
+}
+
+function Sync-FastSectionInstances {
+    # Create counters for new instances, dispose vanished ones.
+    param([string]$Key, $State)
+    $spec = $State.Spec
+    $wanted = @("")
+    if ($spec.Multi) {
+        $category = New-Object `
+            System.Diagnostics.PerformanceCounterCategory(
+                $State.Resolved.CategoryName)
+        $wanted = @($category.GetInstanceNames())
+        if ($Key -eq "disk") {
+            $wanted = @($wanted | Where-Object { $_ -ne "_Total" })
+        }
+        if ($wanted.Count -eq 0) {
+            throw "カウンターインスタンスがありません: $Key"
+        }
+    }
+    foreach ($instanceName in @($State.InstanceCounters.Keys)) {
+        if ($wanted -notcontains $instanceName) {
+            foreach ($property in @($State.InstanceCounters[$instanceName].Keys)) {
+                try {
+                    $State.InstanceCounters[$instanceName][$property].Dispose()
+                } catch { }
+            }
+            $State.InstanceCounters.Remove($instanceName)
+        }
+    }
+    foreach ($instanceName in $wanted) {
+        if (-not $State.InstanceCounters.ContainsKey($instanceName)) {
+            # Per-core CPU rows only display % Processor Time and
+            # the disk _Total row is never displayed, so do not
+            # create (and read) counters nobody looks at.
+            $properties = $null
+            if ($Key -eq "cpu" -and $instanceName -ne "_Total") {
+                $properties = @("PercentProcessorTime")
+            }
+            $State.InstanceCounters[$instanceName] =
+                New-FastInstanceCounters -Resolved $State.Resolved `
+                    -InstanceName $instanceName -Properties $properties
+        }
+    }
+    $State.LastEnumerateUtc = [DateTime]::UtcNow
+}
+
+function Read-FastSection {
+    # Rows with the same property names as the CIM formatted rows,
+    # so the merge code downstream does not care which path ran.
+    # Throws on any failure; the caller falls back to CIM.
+    param([string]$Key)
+    if (-not $script:FastSections.ContainsKey($Key)) {
+        $specs = Get-FastCounterSpecs
+        $script:FastSections[$Key] = @{
+            Spec             = $specs[$Key]
+            Resolved         = $null
+            InstanceCounters = @{}
+            LastEnumerateUtc = [DateTime]::MinValue
+            NextResolveUtc   = [DateTime]::MinValue
+            FailStreak       = 0
+        }
+    }
+    $state = $script:FastSections[$Key]
+    if (-not $state.Resolved) {
+        if ([DateTime]::UtcNow -lt $state.NextResolveUtc) {
+            throw "高速経路のカテゴリが未解決です: $Key"
+        }
+        $state.Resolved = Resolve-FastSection -Key $Key -Spec $state.Spec
+        if (-not $state.Resolved) {
+            # Re-resolution is comparatively expensive; retry at
+            # most once a minute, CIM covers the section meanwhile.
+            $state.NextResolveUtc = [DateTime]::UtcNow.AddSeconds(60)
+            throw "高速経路のカテゴリが見つかりません: $Key"
+        }
+        $state.LastEnumerateUtc = [DateTime]::MinValue
+    }
+    if (([DateTime]::UtcNow - $state.LastEnumerateUtc).TotalSeconds -ge 30) {
+        Sync-FastSectionInstances -Key $Key -State $state
+    }
+    $rows = New-Object System.Collections.ArrayList
+    foreach ($instanceName in @($state.InstanceCounters.Keys)) {
+        $counters = $state.InstanceCounters[$instanceName]
+        $row = @{ Name = $instanceName }
+        foreach ($property in $state.Spec.Counters.Keys) {
+            if ($counters.ContainsKey($property)) {
+                $row[$property] = [double]$counters[$property].NextValue()
+            } else {
+                $row[$property] = $null
+            }
+        }
+        if ($Key -eq "network") {
+            # RawValue of a per-second counter is the cumulative
+            # total, replacing the cached raw CIM query.
+            if ($counters.ContainsKey("BytesReceivedPersec")) {
+                $row.RecvTotalBytes =
+                    [long]$counters["BytesReceivedPersec"].RawValue
+            }
+            if ($counters.ContainsKey("BytesSentPersec")) {
+                $row.SentTotalBytes =
+                    [long]$counters["BytesSentPersec"].RawValue
+            }
+        }
+        if ($Key -eq "disk") {
+            # Avg. Disk sec/Read NextValue is already the average
+            # seconds per operation; null when no I/O flowed, to
+            # match the previous raw-delta behaviour.
+            $row.ReadLatencyMs = $null
+            $row.WriteLatencyMs = $null
+            if ($null -ne $row.AvgDisksecPerRead -and
+                $null -ne $row.DiskReadsPersec -and
+                $row.DiskReadsPersec -gt 0) {
+                $row.ReadLatencyMs =
+                    [Math]::Round($row.AvgDisksecPerRead * 1000.0, 2)
+            }
+            if ($null -ne $row.AvgDisksecPerWrite -and
+                $null -ne $row.DiskWritesPersec -and
+                $row.DiskWritesPersec -gt 0) {
+                $row.WriteLatencyMs =
+                    [Math]::Round($row.AvgDisksecPerWrite * 1000.0, 2)
+            }
+        }
+        [void]$rows.Add($row)
+    }
+    if ($rows.Count -eq 0) {
+        throw "高速経路の行が0件です: $Key"
+    }
+    return @($rows.ToArray())
+}
+
+function Invoke-VolatileFetch {
+    # Fast-path fetch for the four volatile sections. Returns
+    # Key -> @{ Instances; DurationMs; Error; Timeout } in the
+    # same shape the parallel fetch used, or $null when the
+    # watchdog forced serial collection (caller then runs every
+    # section through serial CIM). A section whose fast path
+    # fails carries Error, and Get-VolatileInstances retries just
+    # that section serially via CIM in the same cycle.
+    if ($script:SharedState.ForceSerial) {
+        # Watchdog recovery: stay serial for 5 minutes, then try
+        # the fast path again. If it freezes again the watchdog
+        # re-arms ForceSerial the same way.
+        if (-not $script:ForceSerialSeenUtc) {
+            $script:ForceSerialSeenUtc = [DateTime]::UtcNow
+        }
+        if (([DateTime]::UtcNow -
+                $script:ForceSerialSeenUtc).TotalSeconds -lt 300) {
+            $script:SharedState.PoolState = "disabled-force-serial"
+            $script:FastPathMap = [ordered]@{
+                cpu = "cim"; memory = "cim"; network = "cim"; disk = "cim"
+            }
+            $script:LastCollectionMode = "serial"
+            return $null
+        }
+        $script:SharedState.ForceSerial = $false
+        $script:ForceSerialSeenUtc = $null
+        try {
+            Write-Host ("[watchdog] 直列取得から5分経過したため" +
+                "高速経路を再試行します。") -ForegroundColor Yellow
+        } catch { }
+    } else {
+        $script:ForceSerialSeenUtc = $null
+    }
+    $results = @{}
+    $fastCount = 0
+    foreach ($section in @("cpu", "memory", "network", "disk")) {
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            $rows = @(Read-FastSection -Key $section)
+            $watch.Stop()
+            $durationMs = [long]$watch.ElapsedMilliseconds
+            if ($section -eq "disk") {
+                $results["diskFormatted"] = @{
+                    Instances = $rows; DurationMs = $durationMs
+                    Error = $null; Timeout = $false
+                }
+                # Latency rides on the formatted rows now; the raw
+                # CIM query is only needed on the fallback path.
+                $results["diskRaw"] = @{
+                    Instances = @(); DurationMs = 0
+                    Error = $null; Timeout = $false
+                }
+            } else {
+                $results[$section] = @{
+                    Instances = $rows; DurationMs = $durationMs
+                    Error = $null; Timeout = $false
+                }
+            }
+            $script:FastPathMap[$section] = "performance-counter"
+            $fastCount++
+            if ($script:FastSections.ContainsKey($section)) {
+                $script:FastSections[$section].FailStreak = 0
+            }
+        } catch {
+            $watch.Stop()
+            $durationMs = [long]$watch.ElapsedMilliseconds
+            $message = $_.Exception.Message
+            if ($script:FastSections.ContainsKey($section)) {
+                $state = $script:FastSections[$section]
+                $state.FailStreak = [int]$state.FailStreak + 1
+                # Drop resident counters so the next cycle
+                # re-enumerates instances from scratch.
+                Clear-FastSectionCounters -State $state
+                if ($state.FailStreak -eq 10) {
+                    Add-AgentWarning (("高速経路（{0}）が連続して" +
+                        "失敗しています。直列CIM取得で代替中です: {1}") -f
+                        $section, $message)
+                }
+            }
+            if ($section -eq "disk") {
+                $results["diskFormatted"] = @{
+                    Instances = @(); DurationMs = $durationMs
+                    Error = $message; Timeout = $false
+                }
+                $results["diskRaw"] = @{
+                    Instances = @(); DurationMs = 0
+                    Error = $message; Timeout = $false
+                }
+            } else {
+                $results[$section] = @{
+                    Instances = @(); DurationMs = $durationMs
+                    Error = $message; Timeout = $false
+                }
+            }
+            $script:FastPathMap[$section] = "cim"
+        }
+    }
+    # System counters (queue length, context switches, ...) ride
+    # along with the CPU section; failure is silent because the
+    # cached CIM producer still supplies them.
+    try {
+        $systemRows = @(Read-FastSection -Key "system")
+        if ($systemRows.Count -gt 0) {
+            $systemRow = $systemRows[0]
+            $script:FastSystemValues = @{
+                QueueLength = ConvertTo-IntOrNull $systemRow.ProcessorQueueLength
+                Processes = ConvertTo-IntOrNull $systemRow.Processes
+                Threads = ConvertTo-IntOrNull $systemRow.Threads
+                ContextSwitches = Get-RoundedOrNull (ConvertTo-DoubleOrNull $systemRow.ContextSwitchesPersec) 0
+                SystemCalls = Get-RoundedOrNull (ConvertTo-DoubleOrNull $systemRow.SystemCallsPersec) 0
+            }
+            $script:FastSystemUtc = [DateTime]::UtcNow
+        }
+    } catch {
+        if ($script:FastSections.ContainsKey("system")) {
+            Clear-FastSectionCounters -State $script:FastSections["system"]
+        }
+    }
+    if ($fastCount -eq 4) {
+        $script:LastCollectionMode = "fast"
+    } elseif ($fastCount -gt 0) {
+        $script:LastCollectionMode = "mixed"
+    } else {
+        $script:LastCollectionMode = "serial"
+    }
+    $script:SharedState.CollectionMode = $script:LastCollectionMode
+    $script:SharedState.FastPath = (@(
+        "cpu=" + $script:FastPathMap.cpu,
+        "memory=" + $script:FastPathMap.memory,
+        "network=" + $script:FastPathMap.network,
+        "disk=" + $script:FastPathMap.disk) -join ",")
+    $script:SharedState.PoolState = "fastpath"
+    return $results
+}
+
 function Get-VolatileInstances {
-    # Instances for one volatile section: the prefetched parallel
-    # result when available. A parallel TIMEOUT never retries
-    # serially in the same cycle (the provider may be hung; a
-    # synchronous retry would hang the collector with no deadline
-    # at all) -- the previous value is returned instead. Fast
-    # parallel errors still retry serially once. Throws only when
-    # there is no previous value to fall back on.
+    # Instances for one volatile section: the prefetched
+    # fast-path result when available. A fast-path error
+    # retries just this section serially via CIM in the same
+    # cycle. Throws only when there is no previous value to
+    # fall back on.
     param(
         [string]$Key,
         $Prefetched
@@ -1889,7 +2095,7 @@ function Produce-DiskSmart {
             # answer SMART (or hangs until the timeout) is retried at
             # most every 10 minutes, and the last good attributes keep
             # being served meanwhile. This producer runs in a refresh
-            # runspace, so even the 3s timeout never stalls collection.
+            # runspace, so even the timeouts never stall collection.
             $state = $null
             if ($script:SmartDiskState.ContainsKey([int]$number)) {
                 $state = $script:SmartDiskState[[int]$number]
@@ -1898,60 +2104,103 @@ function Produce-DiskSmart {
                 if ($state.LastGood) { $map[[string]$number] = $state.LastGood }
                 continue
             }
+            # Device-type probing (v1.7.0): USB HDD enclosures often
+            # need an explicit bridge type before SMART answers,
+            # even though CrystalDiskInfo reads them fine (SAT).
+            # Try the remembered type first, then default, sat,
+            # usbjmicron, usbsunplus, usbcypress. Each attempt keeps
+            # the 3s timeout and a per-disk budget caps the whole
+            # probe, so a dead enclosure cannot stretch this
+            # producer; failures still back off for 10 minutes.
+            $deviceTypes = New-Object System.Collections.ArrayList
+            if ($state -and $state.DeviceType) {
+                [void]$deviceTypes.Add([string]$state.DeviceType)
+            }
+            foreach ($candidate in @("", "sat", "usbjmicron",
+                    "usbsunplus", "usbcypress")) {
+                if (-not $deviceTypes.Contains($candidate)) {
+                    [void]$deviceTypes.Add($candidate)
+                }
+            }
             $gotAttributes = $false
-            try {
-                $capture = Invoke-ProcessCapture -FilePath $smartctl `
-                    -Arguments ("-A -j /dev/pd{0}" -f $number) -TimeoutMs 3000
-                if ($capture -and -not [string]::IsNullOrWhiteSpace($capture.StdOut)) {
-                # smartctl exit code is a bitmask; nonzero can still mean
-                # usable JSON, so parse regardless of the exit code.
-                $parsed = $capture.StdOut | ConvertFrom-Json -ErrorAction Stop
-                $attributes = New-Object System.Collections.ArrayList
-                if ($parsed.ata_smart_attributes -and
-                    $parsed.ata_smart_attributes.table) {
-                    foreach ($attribute in @($parsed.ata_smart_attributes.table)) {
-                        $rawValue = $null
-                        if ($attribute.raw) { $rawValue = $attribute.raw.value }
-                        [void]$attributes.Add([ordered]@{
-                            id    = ConvertTo-IntOrNull $attribute.id
-                            name  = ConvertTo-TextOrNull $attribute.name
-                            value = ConvertTo-IntOrNull $attribute.value
-                            worst = ConvertTo-IntOrNull $attribute.worst
-                            raw   = $rawValue
-                        })
+            $usedDeviceType = $null
+            if ($state) { $usedDeviceType = $state.DeviceType }
+            $probeWatch = [System.Diagnostics.Stopwatch]::StartNew()
+            foreach ($deviceType in $deviceTypes) {
+                if ($gotAttributes) { break }
+                # Do not start another attempt once 6s of probing
+                # has elapsed; worst case per disk is ~9s
+                # (6s elapsed + one 3s attempt).
+                if ($probeWatch.ElapsedMilliseconds -gt 6000) { break }
+                try {
+                    $arguments = "-A -j "
+                    if ($deviceType) {
+                        $arguments += "-d $deviceType "
                     }
-                } elseif ($parsed.nvme_smart_health_information_log) {
-                    $log = $parsed.nvme_smart_health_information_log
-                    foreach ($property in $log.PSObject.Properties) {
-                        if ($property.Value -is [System.Management.Automation.PSCustomObject]) {
-                            continue
+                    $arguments += "/dev/pd{0}" -f $number
+                    $capture = Invoke-ProcessCapture -FilePath $smartctl `
+                        -Arguments $arguments -TimeoutMs 3000
+                    if (-not $capture -or
+                        [string]::IsNullOrWhiteSpace($capture.StdOut)) {
+                        continue
+                    }
+                    # smartctl exit code is a bitmask; nonzero can
+                    # still mean usable JSON, so parse regardless.
+                    $parsed = $capture.StdOut |
+                        ConvertFrom-Json -ErrorAction Stop
+                    $attributes = New-Object System.Collections.ArrayList
+                    if ($parsed.ata_smart_attributes -and
+                        $parsed.ata_smart_attributes.table) {
+                        foreach ($attribute in @($parsed.ata_smart_attributes.table)) {
+                            $rawValue = $null
+                            if ($attribute.raw) {
+                                $rawValue = $attribute.raw.value
+                            }
+                            [void]$attributes.Add([ordered]@{
+                                id    = ConvertTo-IntOrNull $attribute.id
+                                name  = ConvertTo-TextOrNull $attribute.name
+                                value = ConvertTo-IntOrNull $attribute.value
+                                worst = ConvertTo-IntOrNull $attribute.worst
+                                raw   = $rawValue
+                            })
                         }
-                        if ($property.Value -is [System.Array]) { continue }
-                        [void]$attributes.Add([ordered]@{
-                            id    = [string]$property.Name
-                            name  = [string]$property.Name
-                            value = $null
-                            worst = $null
-                            raw   = $property.Value
-                        })
+                    } elseif ($parsed.nvme_smart_health_information_log) {
+                        $log = $parsed.nvme_smart_health_information_log
+                        foreach ($property in $log.PSObject.Properties) {
+                            if ($property.Value -is [System.Management.Automation.PSCustomObject]) {
+                                continue
+                            }
+                            if ($property.Value -is [System.Array]) {
+                                continue
+                            }
+                            [void]$attributes.Add([ordered]@{
+                                id    = [string]$property.Name
+                                name  = [string]$property.Name
+                                value = $null
+                                worst = $null
+                                raw   = $property.Value
+                            })
+                        }
                     }
-                }
-                if ($attributes.Count -gt 0) {
-                    $entry = [ordered]@{
-                        source     = "smartctl"
-                        attributes = @($attributes.ToArray())
+                    if ($attributes.Count -gt 0) {
+                        $entry = [ordered]@{
+                            source     = "smartctl"
+                            attributes = @($attributes.ToArray())
+                        }
+                        $map[[string]$number] = $entry
+                        $usedDeviceType = $deviceType
+                        $script:SmartDiskState[[int]$number] = @{
+                            NextTryUtc = [DateTime]::MinValue
+                            Failures   = 0
+                            LastGood   = $entry
+                            DeviceType = $deviceType
+                        }
+                        $gotAttributes = $true
                     }
-                    $map[[string]$number] = $entry
-                    $script:SmartDiskState[[int]$number] = @{
-                        NextTryUtc = [DateTime]::MinValue
-                        Failures   = 0
-                        LastGood   = $entry
-                    }
-                    $gotAttributes = $true
+                } catch {
+                    # Optional integration: try the next type.
+                    continue
                 }
-                }
-            } catch {
-                # Optional integration: stay silent.
             }
             if (-not $gotAttributes) {
                 $failures = 1
@@ -1964,6 +2213,7 @@ function Produce-DiskSmart {
                     NextTryUtc = [DateTime]::UtcNow.AddMinutes(10)
                     Failures   = $failures
                     LastGood   = $lastGood
+                    DeviceType = $usedDeviceType
                 }
                 if ($lastGood) { $map[[string]$number] = $lastGood }
             }
@@ -2211,9 +2461,20 @@ function Get-CpuMetrics {
     $threadCount = $null
     $contextSwitches = $null
     $systemCalls = $null
-    # PerfOS_System changes slowly enough for a 2-second cache; this
-    # removes one CIM query from most collection cycles.
-    $systemResult = Get-CachedValue -Key "perfos-system" -Seconds 2 -Async -ProducerName "Produce-PerfOsSystem"
+    # System counters come from the fast path when fresh;
+    # otherwise the 2-second cached CIM producer supplies them.
+    if ($script:FastSystemValues -and
+        ([DateTime]::UtcNow - $script:FastSystemUtc).TotalSeconds -lt 3) {
+        $queueLength = $script:FastSystemValues.QueueLength
+        $processCount = $script:FastSystemValues.Processes
+        $threadCount = $script:FastSystemValues.Threads
+        $contextSwitches = $script:FastSystemValues.ContextSwitches
+        $systemCalls = $script:FastSystemValues.SystemCalls
+    }
+    $systemResult = $null
+    if ($null -eq $queueLength -and $null -eq $contextSwitches) {
+        $systemResult = Get-CachedValue -Key "perfos-system" -Seconds 2 -Async -ProducerName "Produce-PerfOsSystem"
+    }
     if ($systemResult) {
         $queueLength = $systemResult.QueueLength
         $processCount = $systemResult.Processes
@@ -2432,8 +2693,8 @@ function Get-NetworkMetrics {
                 linkSpeedBps     = $adapter.LinkSpeedBps
                 recvBytesPerSec  = $(if ($formatted) { ConvertTo-LongOrNull $formatted.BytesReceivedPersec } else { $null })
                 sentBytesPerSec  = $(if ($formatted) { ConvertTo-LongOrNull $formatted.BytesSentPersec } else { $null })
-                recvTotalBytes   = $(if ($raw) { $raw.RecvTotal } else { $null })
-                sentTotalBytes   = $(if ($raw) { $raw.SentTotal } else { $null })
+                recvTotalBytes   = $(if ($formatted -and $null -ne $formatted.RecvTotalBytes) { $formatted.RecvTotalBytes } elseif ($raw) { $raw.RecvTotal } else { $null })
+                sentTotalBytes   = $(if ($formatted -and $null -ne $formatted.SentTotalBytes) { $formatted.SentTotalBytes } elseif ($raw) { $raw.SentTotal } else { $null })
                 packetsRecvPerSec = $(if ($formatted) { Get-RoundedOrNull (ConvertTo-DoubleOrNull $formatted.PacketsReceivedPersec) 0 } else { $null })
                 packetsSentPerSec = $(if ($formatted) { Get-RoundedOrNull (ConvertTo-DoubleOrNull $formatted.PacketsSentPersec) 0 } else { $null })
                 errors           = $(if ($formatted) { (ConvertTo-LongOrNull $formatted.PacketsReceivedErrors) + (ConvertTo-LongOrNull $formatted.PacketsOutboundErrors) } else { $null })
@@ -2458,8 +2719,8 @@ function Get-NetworkMetrics {
                 linkSpeedBps     = $bandwidth
                 recvBytesPerSec  = ConvertTo-LongOrNull $formatted.BytesReceivedPersec
                 sentBytesPerSec  = ConvertTo-LongOrNull $formatted.BytesSentPersec
-                recvTotalBytes   = $(if ($raw) { $raw.RecvTotal } else { $null })
-                sentTotalBytes   = $(if ($raw) { $raw.SentTotal } else { $null })
+                recvTotalBytes   = $(if ($null -ne $formatted.RecvTotalBytes) { $formatted.RecvTotalBytes } elseif ($raw) { $raw.RecvTotal } else { $null })
+                sentTotalBytes   = $(if ($null -ne $formatted.SentTotalBytes) { $formatted.SentTotalBytes } elseif ($raw) { $raw.SentTotal } else { $null })
                 packetsRecvPerSec = Get-RoundedOrNull (ConvertTo-DoubleOrNull $formatted.PacketsReceivedPersec) 0
                 packetsSentPerSec = Get-RoundedOrNull (ConvertTo-DoubleOrNull $formatted.PacketsSentPersec) 0
                 errors           = (ConvertTo-LongOrNull $formatted.PacketsReceivedErrors) + (ConvertTo-LongOrNull $formatted.PacketsOutboundErrors)
@@ -2574,6 +2835,20 @@ function Get-DiskMetrics {
         }
     } catch {
         Add-AgentWarning ("ディスクレイテンシ: {0}" -f $_.Exception.Message)
+    }
+
+    # Fast-path rows carry latency directly (Avg. Disk sec/Read
+    # NextValue); it wins over the raw-delta computation, which
+    # only runs on the CIM fallback path.
+    foreach ($number in @($formattedByNumber.Keys)) {
+        $formattedRow = $formattedByNumber[$number]
+        if ($null -ne $formattedRow.ReadLatencyMs -or
+            $null -ne $formattedRow.WriteLatencyMs) {
+            $latencyByNumber[[int]$number] = @{
+                ReadMs  = $formattedRow.ReadLatencyMs
+                WriteMs = $formattedRow.WriteLatencyMs
+            }
+        }
     }
 
     $staticDisks = @()
@@ -2900,13 +3175,13 @@ function Get-MetricsJson {
         $script:LogicalProcessors = [int]$systemInfo.CpuThreads
     }
     $breakdown.systemMs += [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
-    # Volatile counters concurrently (v1.6.0). Breakdown entries for
-    # cpu/memory/network/disk are each section's own query+merge
-    # time; because the queries overlap, their sum can exceed
-    # collectionMs (the wall-clock total). collectionMode says
-    # which path produced this snapshot.
-    $prefetched = Invoke-VolatileParallelFetch
-    $collectionMode = $(if ($prefetched) { "parallel" } else { "serial" })
+    # Volatile counters via the PerformanceCounter fast path
+    # (v1.7.0), per-section CIM fallback. Breakdown entries are
+    # each section's own fetch+merge time. collectionMode
+    # (fast/mixed/serial) and agent.fastPath say which path
+    # produced this snapshot.
+    $prefetched = Invoke-VolatileFetch
+    $collectionMode = $script:LastCollectionMode
     $script:SharedState.CollectionMode = $collectionMode
     $jobMs = @{}
     if ($prefetched) {
@@ -2960,10 +3235,10 @@ function Get-MetricsJson {
     }
 
     $stopwatch.Stop()
-    # cpu/memory/network/disk overlap in parallel mode, so they are
-    # excluded from the wall-clock accounting for otherMs.
-    $sectionTotal = $breakdown.gpuMs + $breakdown.processMs +
-        $breakdown.systemMs + $breakdown.sensorsMs
+    $sectionTotal = $breakdown.cpuMs + $breakdown.memoryMs +
+        $breakdown.gpuMs + $breakdown.networkMs + $breakdown.diskMs +
+        $breakdown.processMs + $breakdown.systemMs +
+        $breakdown.sensorsMs
     $breakdown.otherMs = [long][Math]::Max(0,
         $stopwatch.ElapsedMilliseconds - $sectionTotal)
 
@@ -3047,6 +3322,7 @@ function Get-MetricsJson {
             collectionMs = [long]$stopwatch.ElapsedMilliseconds
             collectionBreakdown = $breakdown
             collectionMode = $collectionMode
+            fastPath     = $script:FastPathMap
             asyncRefreshMs = $script:RefreshState.LastDurationMs
             asyncRefreshKey = $script:RefreshState.LastKey
             asyncPendingCount = $script:RefreshState.Pending.Count
@@ -3812,6 +4088,7 @@ try {
                         collectorHeartbeatAgeMs = $heartbeatAgeMs
                         lastCollectionUtc = $(if ($script:SharedState.LastCollectionUtc) { ([DateTime]$script:SharedState.LastCollectionUtc).ToString("o") } else { $null })
                         collectionMode = $script:SharedState.CollectionMode
+                        fastPath = $script:SharedState.FastPath
                         poolState = $script:SharedState.PoolState
                         forceSerial = [bool]$script:SharedState.ForceSerial
                         watchdogRestarts = [int]$script:SharedState.WatchdogRestarts
