@@ -11,17 +11,33 @@
   powershell -ExecutionPolicy Bypass -File .\pc-monitor-agent.ps1 -Port 18080
 #>
 param(
-    [int]$Port = 17321
+    [int]$Port = 17321,
+    # Internal: set when this script is re-invoked inside the background
+    # collector runspace. Not meant to be used directly.
+    [switch]$CollectorWorker
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.0.0"
+$AgentVersion = "1.1.0"
 $script:StartedAtDate = Get-Date
 $script:StartedAt = $script:StartedAtDate.ToString("o")
 $script:Warnings = New-Object System.Collections.ArrayList
 $script:Cache = @{}
-$script:MetricsCacheJson = $null
-$script:MetricsCacheExpires = [DateTime]::MinValue
+# Snapshot shared between the background collector runspace and the HTTP
+# handler. The collector writes a finished JSON string here; the handler
+# only reads it, so /api/metrics never waits for collection.
+if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
+    $script:SharedState = $CollectorSharedState
+} else {
+    $script:SharedState = [hashtable]::Synchronized(@{
+        Json              = $null
+        SnapshotUtc       = $null
+        Ready             = $false
+        Error             = $null
+        ConsecutiveErrors = 0
+        Stop              = $false
+    })
+}
 $script:PrevDiskRaw = @{}
 $script:LogicalProcessors = 1
 if ($env:NUMBER_OF_PROCESSORS) {
@@ -142,7 +158,7 @@ function Get-NormalizedName {
 # ------------------------------------------------------- system / CPU / RAM
 
 function Get-SystemInfo {
-    return Get-CachedValue -Key "system" -Seconds 20 -Producer {
+    return Get-CachedValue -Key "system" -Seconds 60 -Producer {
         $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop |
             Select-Object -First 1
         $processors = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
@@ -229,8 +245,11 @@ function Get-CpuMetrics {
     }
 
     # Effective clock from Processor Information performance percentage.
-    $clockMHz = $null
-    if ($SystemInfo -and $SystemInfo.MaxClockMHz) {
+    # Cached for 2 seconds: this counter class is comparatively slow and
+    # the clock does not need sub-second freshness.
+    $clockResult = Get-CachedValue -Key "cpu-clock" -Seconds 2 -Producer {
+        $value = $null
+        if ($SystemInfo -and $SystemInfo.MaxClockMHz) {
         try {
             $infoInstances = @(Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -ErrorAction Stop)
             $totalInfo = $infoInstances | Where-Object { $_.Name -eq "_Total" } |
@@ -244,13 +263,17 @@ function Get-CpuMetrics {
                     [double]$totalInfo.PercentProcessorPerformance / 100.0
                 $cap = [double]$SystemInfo.MaxClockMHz * 1.5
                 if ($effective -gt $cap) { $effective = $cap }
-                if ($effective -gt 0) { $clockMHz = [int][Math]::Round($effective) }
+                if ($effective -gt 0) { $value = [int][Math]::Round($effective) }
             }
         } catch {
             # Optional counter; fall back silently to CurrentClockSpeed.
-            $clockMHz = $null
+            $value = $null
         }
+        }
+        return @{ ClockMHz = $value }
     }
+    $clockMHz = $null
+    if ($clockResult) { $clockMHz = $clockResult.ClockMHz }
     if ($null -eq $clockMHz -and $SystemInfo) {
         $clockMHz = $SystemInfo.CurrentClockMHz
     }
@@ -297,18 +320,25 @@ function Get-MemoryMetrics {
         $usagePercent = [Math]::Round($usedBytes / $totalBytes * 100.0, 1)
     }
 
-    $pageFiles = New-Object System.Collections.ArrayList
-    try {
-        foreach ($pageFile in @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop)) {
-            [void]$pageFiles.Add([ordered]@{
-                name        = ConvertTo-TextOrNull $pageFile.Name
-                allocatedMB = ConvertTo-LongOrNull $pageFile.AllocatedBaseSize
-                usedMB      = ConvertTo-LongOrNull $pageFile.CurrentUsage
-                peakMB      = ConvertTo-LongOrNull $pageFile.PeakUsage
-            })
+    $pageFileResult = Get-CachedValue -Key "page-files" -Seconds 10 -Producer {
+        $list = New-Object System.Collections.ArrayList
+        try {
+            foreach ($pageFile in @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop)) {
+                [void]$list.Add([ordered]@{
+                    name        = ConvertTo-TextOrNull $pageFile.Name
+                    allocatedMB = ConvertTo-LongOrNull $pageFile.AllocatedBaseSize
+                    usedMB      = ConvertTo-LongOrNull $pageFile.CurrentUsage
+                    peakMB      = ConvertTo-LongOrNull $pageFile.PeakUsage
+                })
+            }
+        } catch {
+            Add-AgentWarning ("ページファイル: {0}" -f $_.Exception.Message)
         }
-    } catch {
-        Add-AgentWarning ("ページファイル: {0}" -f $_.Exception.Message)
+        return @{ PageFiles = @($list.ToArray()) }
+    }
+    $pageFiles = @()
+    if ($pageFileResult -and $pageFileResult.PageFiles) {
+        $pageFiles = @($pageFileResult.PageFiles)
     }
 
     return [ordered]@{
@@ -319,14 +349,14 @@ function Get-MemoryMetrics {
         committedBytes   = $committedBytes
         commitLimitBytes = $commitLimitBytes
         cacheBytes       = $cacheBytes
-        pageFiles        = @($pageFiles.ToArray())
+        pageFiles        = @($pageFiles)
     }
 }
 
 # --------------------------------------------------------------------- GPU
 
 function Get-VideoControllers {
-    return Get-CachedValue -Key "video-controllers" -Seconds 20 -Producer {
+    return Get-CachedValue -Key "video-controllers" -Seconds 60 -Producer {
         $names = New-Object System.Collections.ArrayList
         try {
             foreach ($controller in @(Get-CimInstance Win32_VideoController -ErrorAction Stop)) {
@@ -562,14 +592,24 @@ function Get-NetworkMetrics {
     } catch {
         Add-AgentWarning ("ネットワークカウンター: {0}" -f $_.Exception.Message)
     }
-    try {
-        # Raw rate counters hold cumulative byte totals.
-        foreach ($instance in @(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop)) {
-            $rawByKey[(Get-NormalizedName ([string]$instance.Name))] = $instance
+    # Raw rate counters hold cumulative byte totals. Totals do not need
+    # sub-second freshness, so they are cached for 5 seconds; the
+    # formatted per-second speeds above stay realtime.
+    $rawResult = Get-CachedValue -Key "network-raw-totals" -Seconds 5 -Producer {
+        $map = @{}
+        try {
+            foreach ($instance in @(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop)) {
+                $map[(Get-NormalizedName ([string]$instance.Name))] = @{
+                    RecvTotal = ConvertTo-LongOrNull $instance.BytesReceivedPersec
+                    SentTotal = ConvertTo-LongOrNull $instance.BytesSentPersec
+                }
+            }
+        } catch {
+            Add-AgentWarning ("ネットワーク累計カウンター: {0}" -f $_.Exception.Message)
         }
-    } catch {
-        Add-AgentWarning ("ネットワーク累計カウンター: {0}" -f $_.Exception.Message)
+        return @{ Map = $map }
     }
+    if ($rawResult -and $rawResult.Map) { $rawByKey = $rawResult.Map }
 
     $adapters = New-Object System.Collections.ArrayList
     $staticAdapters = @()
@@ -594,8 +634,8 @@ function Get-NetworkMetrics {
                 linkSpeedBps     = $adapter.LinkSpeedBps
                 recvBytesPerSec  = $(if ($formatted) { ConvertTo-LongOrNull $formatted.BytesReceivedPersec } else { $null })
                 sentBytesPerSec  = $(if ($formatted) { ConvertTo-LongOrNull $formatted.BytesSentPersec } else { $null })
-                recvTotalBytes   = $(if ($raw) { ConvertTo-LongOrNull $raw.BytesReceivedPersec } else { $null })
-                sentTotalBytes   = $(if ($raw) { ConvertTo-LongOrNull $raw.BytesSentPersec } else { $null })
+                recvTotalBytes   = $(if ($raw) { $raw.RecvTotal } else { $null })
+                sentTotalBytes   = $(if ($raw) { $raw.SentTotal } else { $null })
             })
         }
     } else {
@@ -613,8 +653,8 @@ function Get-NetworkMetrics {
                 linkSpeedBps     = $bandwidth
                 recvBytesPerSec  = ConvertTo-LongOrNull $formatted.BytesReceivedPersec
                 sentBytesPerSec  = ConvertTo-LongOrNull $formatted.BytesSentPersec
-                recvTotalBytes   = $(if ($raw) { ConvertTo-LongOrNull $raw.BytesReceivedPersec } else { $null })
-                sentTotalBytes   = $(if ($raw) { ConvertTo-LongOrNull $raw.BytesSentPersec } else { $null })
+                recvTotalBytes   = $(if ($raw) { $raw.RecvTotal } else { $null })
+                sentTotalBytes   = $(if ($raw) { $raw.SentTotal } else { $null })
             })
         }
     }
@@ -965,7 +1005,7 @@ function Get-DiskMetrics {
 # ------------------------------------------------------- processes / battery
 
 function Get-ProcessMetrics {
-    return Get-CachedValue -Key "processes" -Seconds 2.5 -Producer {
+    return Get-CachedValue -Key "processes" -Seconds 4 -Producer {
         $rows = New-Object System.Collections.ArrayList
         $handles = $null
         try {
@@ -1017,7 +1057,7 @@ function Get-ProcessMetrics {
 }
 
 function Get-BatteryMetrics {
-    $result = Get-CachedValue -Key "battery" -Seconds 20 -Producer {
+    $result = Get-CachedValue -Key "battery" -Seconds 30 -Producer {
         $battery = $null
         try {
             $batteries = @(Get-CimInstance Win32_Battery -ErrorAction Stop)
@@ -1055,11 +1095,10 @@ function Get-BatteryMetrics {
 # ------------------------------------------------------------------ collect
 
 function Get-MetricsJson {
+    # Runs only in the background collector (or as a synchronous fallback
+    # when no script path is available). The HTTP handler never calls this
+    # in normal operation, so a slow collection cannot block a response.
     $now = Get-Date
-    if ($script:MetricsCacheJson -and $script:MetricsCacheExpires -gt $now) {
-        return $script:MetricsCacheJson
-    }
-
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     $script:Warnings = New-Object System.Collections.ArrayList
 
@@ -1122,14 +1161,57 @@ function Get-MetricsJson {
             port         = $Port
             startedAt    = $script:StartedAt
             collectionMs = [long]$stopwatch.ElapsedMilliseconds
+            # Placeholder replaced by the HTTP handler with the real age
+            # of this snapshot at response time.
+            snapshotAgeMs = "__SNAPSHOT_AGE_MS__"
             warnings     = @($script:Warnings.ToArray())
         }
     }
 
     $json = $metrics | ConvertTo-Json -Depth 8 -Compress
-    $script:MetricsCacheJson = $json
-    $script:MetricsCacheExpires = (Get-Date).AddMilliseconds(900)
     return $json
+}
+
+function Invoke-CollectorLoop {
+    # Background collection loop (runs in its own runspace). Publishes a
+    # finished JSON snapshot into the shared state roughly once a second;
+    # if one collection takes longer, the next starts right after it.
+    try {
+        [System.Threading.Thread]::CurrentThread.Priority =
+            [System.Threading.ThreadPriority]::BelowNormal
+    } catch { }
+    while (-not $script:SharedState.Stop) {
+        $loopStart = Get-Date
+        try {
+            $json = Get-MetricsJson
+            $script:SharedState.Json = $json
+            $script:SharedState.SnapshotUtc = [DateTime]::UtcNow
+            $script:SharedState.Ready = $true
+            $script:SharedState.Error = $null
+            $script:SharedState.ConsecutiveErrors = 0
+        } catch {
+            # Keep serving the previous snapshot; record why it is stale.
+            $script:SharedState.Error = $_.Exception.Message
+            $script:SharedState.ConsecutiveErrors =
+                [int]$script:SharedState.ConsecutiveErrors + 1
+        }
+        $elapsedMs = ((Get-Date) - $loopStart).TotalMilliseconds
+        $sleepMs = 1000 - $elapsedMs
+        if ($script:SharedState.Error) { $sleepMs = [Math]::Max($sleepMs, 1000) }
+        if ($sleepMs -lt 100) { $sleepMs = 100 }
+        # Sleep in short slices so shutdown is noticed promptly.
+        $slept = 0
+        while ($slept -lt $sleepMs -and -not $script:SharedState.Stop) {
+            $slice = [Math]::Min(200, $sleepMs - $slept)
+            Start-Sleep -Milliseconds $slice
+            $slept += $slice
+        }
+    }
+}
+
+if ($CollectorWorker) {
+    Invoke-CollectorLoop
+    return
 }
 
 # --------------------------------------------------------------------- HTTP
@@ -1200,12 +1282,125 @@ code { background: #eee; padding: 0.1em 0.4em; border-radius: 4px; }
 <li>稼働時間: 約 $uptimeMinutes 分</li>
 <li>メトリクスAPI: <code>/api/metrics</code></li>
 <li>ヘルスチェック: <code>/api/health</code></li>
+<li>収集方式: 背景収集（応答は最新スナップショットを即返します）</li>
 </ul>
 <p><a href="https://aoi-avent.github.io/">スタートページを開く</a>（PCモニターはそちらで表示します）</p>
 </body>
 </html>
 "@
     return $html
+}
+
+function Get-SnapshotAgeMs {
+    if (-not $script:SharedState.Ready -or -not $script:SharedState.SnapshotUtc) {
+        return $null
+    }
+    $age = ([DateTime]::UtcNow - [DateTime]$script:SharedState.SnapshotUtc).TotalMilliseconds
+    if ($age -lt 0) { $age = 0 }
+    return [long][Math]::Round($age)
+}
+
+function Add-WarningToSnapshotJson {
+    param([string]$Json, [string]$Message)
+    $encoded = $Message | ConvertTo-Json -Compress
+    if ($Json.Contains('"warnings":[]')) {
+        return $Json.Replace('"warnings":[]', '"warnings":[' + $encoded + ']')
+    }
+    if ($Json.Contains('"warnings":[')) {
+        return $Json.Replace('"warnings":[', '"warnings":[' + $encoded + ',')
+    }
+    return $Json
+}
+
+$script:CollectorPowerShell = $null
+$script:CollectorRunspace = $null
+$script:CollectorAsync = $null
+$script:CollectorLastStart = [DateTime]::MinValue
+$script:CollectorAvailable = $false
+$script:CollectorRestarts = 0
+
+function Start-Collector {
+    if ([string]::IsNullOrEmpty($PSCommandPath)) {
+        # No script file to re-invoke (interactive paste etc.).
+        # The handler falls back to synchronous collection.
+        $script:CollectorAvailable = $false
+        return
+    }
+    try {
+        $runspace = [runspacefactory]::CreateRunspace()
+        $runspace.Open()
+        $runspace.SessionStateProxy.SetVariable(
+            "CollectorSharedState", $script:SharedState)
+        $worker = [powershell]::Create()
+        $worker.Runspace = $runspace
+        $escapedPath = $PSCommandPath -replace "'", "''"
+        [void]$worker.AddScript(
+            "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; " +
+            "& '$escapedPath' -Port $Port -CollectorWorker")
+        $script:CollectorRunspace = $runspace
+        $script:CollectorPowerShell = $worker
+        $script:CollectorAsync = $worker.BeginInvoke()
+        $script:CollectorLastStart = Get-Date
+        $script:CollectorAvailable = $true
+    } catch {
+        $script:CollectorAvailable = $false
+        $script:SharedState.Error =
+            "背景収集を開始できませんでした: " + $_.Exception.Message
+        Write-Host $script:SharedState.Error -ForegroundColor Yellow
+        Write-Host "同期収集モードで動作します（応答が遅くなる場合があります）。"
+    }
+}
+
+function Test-CollectorAlive {
+    # Watchdog, checked on each request. If the collector runspace died,
+    # restart it (throttled) while the previous snapshot keeps serving.
+    if (-not $script:CollectorAvailable) { return }
+    if (-not $script:CollectorPowerShell) { return }
+    $state = $script:CollectorPowerShell.InvocationStateInfo.State
+    if ($state -eq "Running" -or $state -eq "NotStarted") { return }
+    if (((Get-Date) - $script:CollectorLastStart).TotalSeconds -lt 10) { return }
+    $script:CollectorRestarts++
+    if ($script:CollectorRestarts -gt 3 -and -not $script:SharedState.Ready) {
+        # Collector keeps dying before the first snapshot (e.g. execution
+        # policy). Fall back to synchronous collection so the UI still
+        # works, just slower, instead of serving 503 forever.
+        $script:CollectorAvailable = $false
+        $script:SharedState.Error =
+            "背景収集を開始できないため同期収集モードに切り替えました。"
+        Write-Host $script:SharedState.Error -ForegroundColor Yellow
+        try { $script:CollectorPowerShell.Dispose() } catch { }
+        try { $script:CollectorRunspace.Close() } catch { }
+        try { $script:CollectorRunspace.Dispose() } catch { }
+        $script:CollectorPowerShell = $null
+        $script:CollectorRunspace = $null
+        return
+    }
+    $reason = $script:CollectorPowerShell.InvocationStateInfo.Reason
+    if ($reason) {
+        $script:SharedState.Error =
+            "背景収集が停止しました（再起動します）: " + $reason.Message
+    } else {
+        $script:SharedState.Error = "背景収集が停止しました（再起動します）。"
+    }
+    Write-Host $script:SharedState.Error -ForegroundColor Yellow
+    try { $script:CollectorPowerShell.Dispose() } catch { }
+    try { $script:CollectorRunspace.Close() } catch { }
+    try { $script:CollectorRunspace.Dispose() } catch { }
+    $script:CollectorPowerShell = $null
+    $script:CollectorRunspace = $null
+    Start-Collector
+}
+
+function Stop-Collector {
+    $script:SharedState.Stop = $true
+    if ($script:CollectorPowerShell) {
+        try { $script:CollectorPowerShell.Stop() } catch { }
+        try { $script:CollectorPowerShell.Dispose() } catch { }
+    }
+    if ($script:CollectorRunspace) {
+        try { $script:CollectorRunspace.Close() } catch { }
+        try { $script:CollectorRunspace.Dispose() } catch { }
+    }
 }
 
 $listener = New-Object System.Net.HttpListener
@@ -1224,6 +1419,7 @@ Write-Host "Aoi PC Monitor Agent v$AgentVersion" -ForegroundColor Cyan
 Write-Host "  http://127.0.0.1:$Port/  (127.0.0.1のみ、読み取り専用)"
 Write-Host "  スタートページ https://aoi-avent.github.io/ のPCモニターから接続できます。"
 Write-Host "  終了するには Ctrl+C を押してください。"
+Start-Collector
 
 try {
     while ($listener.IsListening) {
@@ -1269,19 +1465,55 @@ try {
 
             switch ($path) {
                 "/api/metrics" {
-                    try {
-                        $json = Get-MetricsJson
+                    Test-CollectorAlive
+                    if (-not $script:CollectorAvailable) {
+                        # Synchronous fallback (no script path / runspace
+                        # could not start). Correct but may be slow.
+                        try {
+                            $json = Get-MetricsJson
+                            $json = $json.Replace(
+                                '"snapshotAgeMs":"__SNAPSHOT_AGE_MS__"',
+                                '"snapshotAgeMs":0')
+                            Send-Response -Context $context -StatusCode 200 `
+                                -ContentType "application/json; charset=utf-8" `
+                                -Body $json -Origin $origin
+                        } catch {
+                            $body = [ordered]@{
+                                error = "collection_failed"
+                                message = $_.Exception.Message
+                            } | ConvertTo-Json -Depth 4 -Compress
+                            Send-Response -Context $context -StatusCode 500 `
+                                -ContentType "application/json; charset=utf-8" `
+                                -Body $body -Origin $origin
+                        }
+                    } elseif (-not $script:SharedState.Ready -or
+                              -not $script:SharedState.Json) {
+                        $body = [ordered]@{
+                            error = "warming_up"
+                            message = "最初の収集中です。数秒待って再試行してください。"
+                        } | ConvertTo-Json -Depth 4 -Compress
+                        Send-Response -Context $context -StatusCode 503 `
+                            -ContentType "application/json; charset=utf-8" `
+                            -Body $body -Origin $origin
+                    } else {
+                        $ageMs = Get-SnapshotAgeMs
+                        $json = [string]$script:SharedState.Json
+                        $json = $json.Replace(
+                            '"snapshotAgeMs":"__SNAPSHOT_AGE_MS__"',
+                            '"snapshotAgeMs":' + [string]$ageMs)
+                        if ($script:SharedState.Error) {
+                            $json = Add-WarningToSnapshotJson -Json $json `
+                                -Message ("背景収集エラー（前回値を表示中）: " +
+                                    [string]$script:SharedState.Error)
+                        } elseif ($null -ne $ageMs -and $ageMs -gt 15000) {
+                            $json = Add-WarningToSnapshotJson -Json $json `
+                                -Message ("スナップショットが " +
+                                    [Math]::Round($ageMs / 1000) +
+                                    " 秒前から更新されていません。")
+                        }
                         Send-Response -Context $context -StatusCode 200 `
                             -ContentType "application/json; charset=utf-8" `
                             -Body $json -Origin $origin
-                    } catch {
-                        $body = [ordered]@{
-                            error = "collection_failed"
-                            message = $_.Exception.Message
-                        } | ConvertTo-Json -Depth 4 -Compress
-                        Send-Response -Context $context -StatusCode 500 `
-                            -ContentType "application/json; charset=utf-8" `
-                            -Body $body -Origin $origin
                     }
                 }
                 "/api/health" {
@@ -1292,6 +1524,9 @@ try {
                         startedAt = $script:StartedAt
                         uptimeSec = [long][Math]::Max(0, ((Get-Date) - $script:StartedAtDate).TotalSeconds)
                         timestamp = (Get-Date).ToString("o")
+                        snapshotReady = [bool]$script:SharedState.Ready
+                        snapshotAgeMs = Get-SnapshotAgeMs
+                        collectorError = $script:SharedState.Error
                     } | ConvertTo-Json -Depth 4 -Compress
                     Send-Response -Context $context -StatusCode 200 `
                         -ContentType "application/json; charset=utf-8" `
@@ -1327,6 +1562,7 @@ try {
         }
     }
 } finally {
+    Stop-Collector
     try { $listener.Stop() } catch { }
     try { $listener.Close() } catch { }
     Write-Host "エージェントを終了しました。"

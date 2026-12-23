@@ -1090,6 +1090,7 @@ let monitorOpen = false, monitorDemo = false, monitorOnline = false;
 let monitorTheme = store.get("aoi-monitor-theme", "normal") === "rpg" ? "rpg" : "normal";
 const rpg = () => monitorTheme === "rpg";
 let monitorData = null, monitorTick = 0, monitorFetching = false;
+let monitorLastOk = 0, monitorFailures = 0;
 const monHist = { cpu: [], mem: [], gpu: [], net: [] };
 const monOpenDetails = new Set();
 
@@ -1398,7 +1399,7 @@ function renderMonitor(data, mode) {
   $("#sideMonitorState").textContent = mode === "demo" ? "デモ" : "接続中";
   $("#trayStats").textContent =
     "CPU " + fmtPct(cpu.usagePercent) + " ・ MEM " + fmtPct(memPct) +
-    ((data.disks || []).length ? " ・ D応答 " + fmtMs(Math.max(...data.disks.map((d) =>
+    ((data.disks || []).length ? " ・ 応答 " + fmtMs(Math.max(...data.disks.map((d) =>
       Math.max(num(d.readLatencyMs, 0), num(d.writeLatencyMs, 0))))) : "");
 }
 
@@ -1447,7 +1448,7 @@ async function pollMonitor(force) {
   monitorFetching = true;
   try {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 2500);
+    const timer = setTimeout(() => ctrl.abort(), 9000);
     let res;
     try {
       res = await fetch(monitorUrl, { cache: "no-store", signal: ctrl.signal, targetAddressSpace: "local" });
@@ -1459,6 +1460,8 @@ async function pollMonitor(force) {
     monitorData = await res.json();
     const wasOffline = !monitorOnline;
     monitorOnline = true;
+    monitorLastOk = Date.now();
+    monitorFailures = 0;
     if (monitorOpen) {
       const focused = document.activeElement && document.activeElement.id === "monitorUrlInput";
       if (!focused || wasOffline || force) renderMonitor(monitorData, "online");
@@ -1470,9 +1473,23 @@ async function pollMonitor(force) {
       $("#sideMonitorState").textContent = "接続中";
     }
   } catch (e) {
-    monitorOnline = false;
-    if (monitorOpen) renderMonitorOffline();
-    else { $("#sideMonitorState").textContent = "未接続"; $("#trayStats").textContent = ""; }
+    monitorFailures++;
+    /* 一時的な取得遅延で画面を落とさない: 直近データがあれば保持して再接続表示にする */
+    if (monitorData && Date.now() - monitorLastOk < 20000) {
+      monitorOnline = false;
+      const badge = document.querySelector("#monitorBody .mon-status");
+      if (badge && monitorOpen) {
+        badge.textContent = "再接続中…";
+        badge.className = "mon-status offline";
+      }
+      $("#monitorStatusText").textContent =
+        "エージェントの応答待ちです（前回の表示を保持しています）・ " + monitorUrl;
+      $("#sideMonitorState").textContent = "再接続中";
+    } else {
+      monitorOnline = false;
+      if (monitorOpen) renderMonitorOffline();
+      else { $("#sideMonitorState").textContent = "未接続"; $("#trayStats").textContent = ""; }
+    }
   } finally { monitorFetching = false; }
 }
 
