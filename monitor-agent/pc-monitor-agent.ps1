@@ -1,12 +1,16 @@
 ﻿<#
 .SYNOPSIS
-  Aoi PC Monitor Agent (read-only, localhost only)
+  Aoi PC Monitor Agent (localhost by default; optional
+  Tailscale-only remote access with password, v1.9.0)
 .DESCRIPTION
   Serves PC metrics as JSON at http://127.0.0.1:17321/api/metrics
   for the start page at https://aoi-avent.github.io/
-  Binds to 127.0.0.1 only. Read-only towards the PC itself; the
-  only writes are its own cache/history files under data\ next
-  to this script (disk map cache, search index, history log).
+  Binds to 127.0.0.1 only by default. With -RemoteAccess it also
+  binds the Tailscale address (100.64.0.0/10) and requires a
+  password login token for non-loopback requests. Optional file
+  exchange is limited to allow-listed folders (-FileRoot /
+  data\file-roots.json), list/download/upload only, token always
+  required. Other writes are its own files under data\.
   Windows PowerShell 5.1 compatible.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\pc-monitor-agent.ps1
@@ -19,6 +23,24 @@ param(
     # Smaller = fresher snapshots, but the agent itself uses more CPU.
     # Clamped to 100..10000 below.
     [int]$IntervalMs = 500,
+    # v1.9.0: also listen on the Tailscale address (100.64.0.0/10)
+    # for access from your own devices. Non-loopback requests
+    # then require a password login token. Never binds LAN/0.0.0.0.
+    [switch]$RemoteAccess,
+    # v1.9.0: require the password token even from 127.0.0.1
+    # (file API always requires it regardless).
+    [switch]$RequireLocalAuth,
+    # v1.9.0: set/change the remote-access password (masked
+    # console input, stored hashed in data\auth.json), then exit.
+    [switch]$SetPassword,
+    # v1.9.0: revoke all issued login tokens, then exit.
+    [switch]$RevokeTokens,
+    # v1.9.0: allow-listed folder(s) for file exchange. Repeatable:
+    #   -FileRoot "D:\share","C:\Users\aoi\Downloads"
+    # Merged with data\file-roots.json. Default: none (disabled).
+    [string[]]$FileRoot = @(),
+    # v1.9.0: upload size limit in MB (default 2048 = 2GB).
+    [int]$MaxUploadMB = 2048,
     # Internal: set when this script is re-invoked inside the background
     # collector runspace. Not meant to be used directly.
     [switch]$CollectorWorker,
@@ -57,7 +79,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.8.6"
+$AgentVersion = "1.9.0"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -300,6 +322,725 @@ function Get-DataDir {
             -Force -ErrorAction SilentlyContinue)
     }
     return $script:DataDir
+}
+
+# ---------- v1.9.0: remote access (Tailscale only) + password + files ----------
+# Security model:
+# - Default bind is 127.0.0.1 only (unchanged). -RemoteAccess adds
+#   ONLY the detected Tailscale address (100.64.0.0/10). Never
+#   0.0.0.0, never a LAN address.
+# - Any non-loopback request requires a Bearer token obtained from
+#   POST /api/login with the password set via -SetPassword.
+#   The file API requires a token even from loopback.
+# - Password is stored as salt + PBKDF2-HMAC-SHA256 in
+#   data\auth.json; tokens are stored as SHA-256 hashes only.
+$script:AuthData = $null
+$script:LoginAttempts = @{}
+$script:FileRoots = @()
+$script:ListenAddresses = @("127.0.0.1")
+$script:RemoteAccessActive = $false
+$script:MaxUploadBytes = [long]2GB
+
+function Get-AuthFilePath {
+    return (Join-Path (Get-DataDir) "auth.json")
+}
+function ConvertTo-HexString {
+    param([byte[]]$Bytes)
+    return ([System.BitConverter]::ToString($Bytes) -replace "-", "").ToLowerInvariant()
+}
+function Get-RandomBytes {
+    param([int]$Count)
+    $bytes = New-Object byte[] $Count
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    return $bytes
+}
+function Get-PasswordHashBytes {
+    param([string]$Password, [byte[]]$Salt, [int]$Iterations)
+    try {
+        $derive = New-Object System.Security.Cryptography.Rfc2898DeriveBytes(
+            $Password, $Salt, $Iterations,
+            [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    } catch {
+        # Very old .NET Framework without the HashAlgorithmName ctor.
+        $derive = New-Object System.Security.Cryptography.Rfc2898DeriveBytes(
+            $Password, $Salt, $Iterations)
+    }
+    try { return $derive.GetBytes(32) } finally { $derive.Dispose() }
+}
+function Test-FixedTimeEqual {
+    param([byte[]]$A, [byte[]]$B)
+    if ($null -eq $A -or $null -eq $B -or $A.Length -ne $B.Length) {
+        return $false
+    }
+    $diff = 0
+    for ($i = 0; $i -lt $A.Length; $i++) {
+        $diff = $diff -bor ($A[$i] -bxor $B[$i])
+    }
+    return ($diff -eq 0)
+}
+function Load-AuthData {
+    $path = Get-AuthFilePath
+    $script:AuthData = $null
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $raw = [System.IO.File]::ReadAllText($path,
+                [System.Text.Encoding]::UTF8)
+            $script:AuthData = $raw | ConvertFrom-Json
+        } catch {
+            Write-Host ("[auth] auth.json を読めませんでした: " +
+                $_.Exception.Message) -ForegroundColor Yellow
+            $script:AuthData = $null
+        }
+    }
+    return $script:AuthData
+}
+function Save-AuthData {
+    $path = Get-AuthFilePath
+    $tmp = $path + ".tmp"
+    $json = $script:AuthData | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText($tmp, $json,
+        (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+}
+function Test-PasswordConfigured {
+    return ($null -ne $script:AuthData -and
+        $null -ne $script:AuthData.password -and
+        [bool]$script:AuthData.password.hash)
+}
+function Set-AgentPassword {
+    # Interactive setup (-SetPassword). Masked input, stored hashed.
+    [void](Load-AuthData)
+    Write-Host "PCモニターのリモートアクセス用パスワードを設定します。"
+    Write-Host "8文字以上にしてください（外出先で入力します）。"
+    $secure1 = Read-Host "新しいパスワード" -AsSecureString
+    $secure2 = Read-Host "もう一度入力" -AsSecureString
+    $plain1 = [System.Net.NetworkCredential]::new("", $secure1).Password
+    $plain2 = [System.Net.NetworkCredential]::new("", $secure2).Password
+    if ($plain1.Length -lt 8) {
+        Write-Host "短すぎます。8文字以上にしてください。" -ForegroundColor Red
+        return $false
+    }
+    if ($plain1 -ne $plain2) {
+        Write-Host "2回の入力が一致しません。" -ForegroundColor Red
+        return $false
+    }
+    $salt = Get-RandomBytes -Count 16
+    $iterations = 210000
+    $hash = Get-PasswordHashBytes -Password $plain1 -Salt $salt `
+        -Iterations $iterations
+    $tokens = @()
+    if ($script:AuthData -and $script:AuthData.tokens) {
+        $tokens = @($script:AuthData.tokens)
+    }
+    $script:AuthData = [ordered]@{
+        version = 1
+        password = [ordered]@{
+            algo = "PBKDF2-HMAC-SHA256"
+            iterations = $iterations
+            salt = [Convert]::ToBase64String($salt)
+            hash = [Convert]::ToBase64String($hash)
+        }
+        tokens = $tokens
+    }
+    Save-AuthData
+    Write-Host "パスワードを設定しました（ハッシュのみ保存）。"
+    Write-Host "次に -RemoteAccess を付けて起動してください。"
+    return $true
+}
+function Test-AgentPassword {
+    param([string]$Password)
+    if (-not (Test-PasswordConfigured)) { return $false }
+    if ([string]::IsNullOrEmpty($Password)) { return $false }
+    try {
+        $salt = [Convert]::FromBase64String(
+            [string]$script:AuthData.password.salt)
+        $expected = [Convert]::FromBase64String(
+            [string]$script:AuthData.password.hash)
+        $iterations = [int]$script:AuthData.password.iterations
+        if ($iterations -lt 10000) { $iterations = 210000 }
+        $actual = Get-PasswordHashBytes -Password $Password `
+            -Salt $salt -Iterations $iterations
+        return (Test-FixedTimeEqual -A $actual -B $expected)
+    } catch { return $false }
+}
+function Get-TokenHashHex {
+    param([string]$Token)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash(
+            [System.Text.Encoding]::UTF8.GetBytes($Token))
+    } finally { $sha.Dispose() }
+    return (ConvertTo-HexString -Bytes $bytes)
+}
+function New-AgentToken {
+    $raw = Get-RandomBytes -Count 32
+    $token = [Convert]::ToBase64String($raw).TrimEnd("=") `
+        -replace "\+", "-" -replace "/", "_"
+    $now = [DateTime]::UtcNow
+    $entry = [ordered]@{
+        hash = Get-TokenHashHex -Token $token
+        createdUtc = $now.ToString("o")
+        expiresUtc = $now.AddDays(30).ToString("o")
+        lastUsedUtc = $now.ToString("o")
+    }
+    $kept = New-Object System.Collections.ArrayList
+    if ($script:AuthData.tokens) {
+        foreach ($t in @($script:AuthData.tokens)) {
+            try {
+                if ([DateTime]::Parse([string]$t.expiresUtc) -gt $now) {
+                    [void]$kept.Add($t)
+                }
+            } catch { }
+        }
+    }
+    [void]$kept.Add($entry)
+    # Cap stored tokens so auth.json cannot grow without bound.
+    while ($kept.Count -gt 20) { $kept.RemoveAt(0) }
+    $script:AuthData.tokens = @($kept.ToArray())
+    Save-AuthData
+    return $token
+}
+function Test-AgentToken {
+    param([string]$Token)
+    if ([string]::IsNullOrWhiteSpace($Token)) { return $false }
+    if (-not $script:AuthData -or -not $script:AuthData.tokens) {
+        return $false
+    }
+    $hash = Get-TokenHashHex -Token $Token.Trim()
+    $now = [DateTime]::UtcNow
+    foreach ($t in @($script:AuthData.tokens)) {
+        if ([string]$t.hash -eq $hash) {
+            try {
+                if ([DateTime]::Parse([string]$t.expiresUtc) -le $now) {
+                    return $false
+                }
+            } catch { return $false }
+            return $true
+        }
+    }
+    return $false
+}
+function Remove-AgentToken {
+    param([string]$Token)
+    if (-not $script:AuthData -or -not $script:AuthData.tokens) { return }
+    $hash = Get-TokenHashHex -Token $Token.Trim()
+    $kept = @($script:AuthData.tokens | Where-Object {
+        [string]$_.hash -ne $hash })
+    $script:AuthData.tokens = $kept
+    Save-AuthData
+}
+function Get-RequestToken {
+    param($Request)
+    $header = $Request.Headers["Authorization"]
+    if ($header -and $header -match "^Bearer\s+(.+)$") {
+        return $Matches[1].Trim()
+    }
+    return $null
+}
+function Test-IsLoopbackRequest {
+    param($Request)
+    try {
+        $addr = $Request.RemoteEndPoint.Address
+        return [System.Net.IPAddress]::IsLoopback($addr)
+    } catch { return $false }
+}
+function Get-TailscaleAddresses {
+    # Tailscale assigns 100.64.0.0/10 (CGNAT range). Only addresses
+    # in that range are ever bound for remote access.
+    $found = New-Object System.Collections.ArrayList
+    try {
+        foreach ($ip in @(Get-NetIPAddress -AddressFamily IPv4 `
+                -ErrorAction Stop)) {
+            $text = [string]$ip.IPAddress
+            if ($text -match "^100\.(\d+)\.") {
+                $second = [int]$Matches[1]
+                if ($second -ge 64 -and $second -le 127) {
+                    [void]$found.Add($text)
+                }
+            }
+        }
+    } catch {
+        try {
+            foreach ($addr in [System.Net.Dns]::GetHostAddresses(
+                    [System.Net.Dns]::GetHostName())) {
+                if ($addr.AddressFamily -eq
+                        [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                    $text = $addr.ToString()
+                    if ($text -match "^100\.(\d+)\.") {
+                        $second = [int]$Matches[1]
+                        if ($second -ge 64 -and $second -le 127) {
+                            [void]$found.Add($text)
+                        }
+                    }
+                }
+            }
+        } catch { }
+    }
+    return @($found.ToArray() | Select-Object -Unique)
+}
+function Read-RequestBodyText {
+    param($Request, [long]$MaxBytes)
+    if ($Request.ContentLength64 -gt $MaxBytes) { return $null }
+    $stream = $Request.InputStream
+    $buffer = New-Object byte[] 8192
+    $memory = New-Object System.IO.MemoryStream
+    try {
+        $total = 0
+        while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $total += $read
+            if ($total -gt $MaxBytes) { return $null }
+            $memory.Write($buffer, 0, $read)
+        }
+        return [System.Text.Encoding]::UTF8.GetString($memory.ToArray())
+    } finally { $memory.Dispose() }
+}
+function Send-JsonObject {
+    param($Context, [int]$StatusCode, $Object, [string]$Origin)
+    $body = $Object | ConvertTo-Json -Depth 6 -Compress
+    Send-Response -Context $Context -StatusCode $StatusCode `
+        -ContentType "application/json; charset=utf-8" `
+        -Body $body -Origin $Origin
+}
+function Invoke-LoginRequest {
+    param($Context, [string]$Origin)
+    $request = $Context.Request
+    $remoteIp = "unknown"
+    try { $remoteIp = $request.RemoteEndPoint.Address.ToString() }
+    catch { }
+    $now = [DateTime]::UtcNow
+    $attempt = $script:LoginAttempts[$remoteIp]
+    if ($attempt -and $attempt.LockedUntilUtc -gt $now) {
+        $waitSec = [int][Math]::Ceiling(
+            ($attempt.LockedUntilUtc - $now).TotalSeconds)
+        Send-JsonObject -Context $Context -StatusCode 429 -Origin $Origin `
+            -Object ([ordered]@{
+                error = "locked"
+                message = ("ログイン試行が多すぎます。" +
+                    "約{0}秒後に再試行してください。" -f $waitSec)
+            })
+        return
+    }
+    if (-not (Test-PasswordConfigured)) {
+        Send-JsonObject -Context $Context -StatusCode 403 -Origin $Origin `
+            -Object ([ordered]@{
+                error = "password_not_set"
+                message = ("パスワードが未設定です。PC側で " +
+                    "-SetPassword を実行してください。")
+            })
+        return
+    }
+    $bodyText = Read-RequestBodyText -Request $request -MaxBytes 16384
+    $password = $null
+    if ($bodyText) {
+        try { $password = [string](($bodyText | ConvertFrom-Json).password) }
+        catch { $password = $null }
+    }
+    if (Test-AgentPassword -Password $password) {
+        $script:LoginAttempts.Remove($remoteIp)
+        $token = New-AgentToken
+        Write-Host ("[auth] ログイン成功: {0}" -f $remoteIp)
+        Send-JsonObject -Context $Context -StatusCode 200 -Origin $Origin `
+            -Object ([ordered]@{
+                token = $token
+                expiresInDays = 30
+                message = "ログインしました。"
+            })
+        return
+    }
+    # Failure: count, delay, and lock after 5 failures for 15 min.
+    if (-not $attempt) {
+        $attempt = @{ Failures = 0; LockedUntilUtc = [DateTime]::MinValue }
+        $script:LoginAttempts[$remoteIp] = $attempt
+    }
+    $attempt.Failures++
+    if ($attempt.Failures -ge 5) {
+        $attempt.LockedUntilUtc = $now.AddMinutes(15)
+        $attempt.Failures = 0
+        Write-Host ("[auth] ログイン失敗が続いたため15分ロック: {0}" `
+            -f $remoteIp) -ForegroundColor Yellow
+    } else {
+        Write-Host ("[auth] ログイン失敗 ({0}回目): {1}" -f `
+            $attempt.Failures, $remoteIp) -ForegroundColor Yellow
+    }
+    Start-Sleep -Milliseconds 500
+    Send-JsonObject -Context $Context -StatusCode 401 -Origin $Origin `
+        -Object ([ordered]@{
+            error = "invalid_password"
+            message = "パスワードが違います。"
+        })
+}
+
+# ----- file exchange (allow-listed folders only) -----
+function Load-FileRoots {
+    param([string[]]$ParamRoots)
+    $roots = New-Object System.Collections.ArrayList
+    $configPath = Join-Path (Get-DataDir) "file-roots.json"
+    if (Test-Path -LiteralPath $configPath) {
+        try {
+            $config = ([System.IO.File]::ReadAllText($configPath,
+                [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
+            if ($config.maxUploadBytes) {
+                $script:MaxUploadBytes = [long]$config.maxUploadBytes
+            }
+            foreach ($entry in @($config.roots)) {
+                if ($entry -is [string]) {
+                    [void]$roots.Add(@{ Name = $null; Path = [string]$entry })
+                } elseif ($entry.path) {
+                    [void]$roots.Add(@{
+                        Name = [string]$entry.name
+                        Path = [string]$entry.path })
+                }
+            }
+        } catch {
+            Write-Host ("[files] file-roots.json を読めませんでした: " +
+                $_.Exception.Message) -ForegroundColor Yellow
+        }
+    }
+    foreach ($p in @($ParamRoots)) {
+        if (-not [string]::IsNullOrWhiteSpace($p)) {
+            [void]$roots.Add(@{ Name = $null; Path = $p.Trim() })
+        }
+    }
+    $resolved = New-Object System.Collections.ArrayList
+    $usedNames = @{}
+    foreach ($entry in $roots) {
+        $full = $null
+        try {
+            $full = [System.IO.Path]::GetFullPath([string]$entry.Path)
+        } catch { }
+        if (-not $full -or
+                -not (Test-Path -LiteralPath $full -PathType Container)) {
+            Write-Host (("[files] 許可フォルダが見つからないため" +
+                "無効化します: {0}") -f $entry.Path) `
+                -ForegroundColor Yellow
+            continue
+        }
+        $name = [string]$entry.Name
+        if ([string]::IsNullOrWhiteSpace($name)) {
+            $name = Split-Path -Leaf $full.TrimEnd("\")
+            if ([string]::IsNullOrWhiteSpace($name)) {
+                $name = $full.TrimEnd("\")
+            }
+        }
+        $baseName = $name
+        $suffix = 2
+        while ($usedNames.ContainsKey($name)) {
+            $name = "{0} ({1})" -f $baseName, $suffix
+            $suffix++
+        }
+        $usedNames[$name] = $true
+        $storedPath = $full.TrimEnd("\")
+        if ($storedPath -match "^[A-Za-z]:$") { $storedPath += "\" }
+        [void]$resolved.Add(@{ Name = $name; Path = $storedPath })
+    }
+    $script:FileRoots = @($resolved.ToArray())
+    return $script:FileRoots
+}
+function Get-FileRootByName {
+    param([string]$Name)
+    foreach ($root in $script:FileRoots) {
+        if ($root.Name -eq $Name) { return $root }
+    }
+    return $null
+}
+function Resolve-AllowedPath {
+    # Returns the full path if $RelativePath stays inside $RootPath
+    # and no component below the root is a junction/symlink.
+    # Returns $null otherwise. The root itself may be a junction
+    # (the user explicitly allow-listed it).
+    param([string]$RootPath, [string]$RelativePath)
+    if ($null -eq $RelativePath) { $RelativePath = "" }
+    $rel = $RelativePath -replace "/", "\"
+    if ($rel -match "^[A-Za-z]:") { return $null }
+    if ($rel.StartsWith("\")) { return $null }
+    $segments = @($rel -split "\\" | Where-Object {
+        $_ -ne "" -and $_ -ne "." })
+    foreach ($seg in $segments) {
+        if ($seg -eq "..") { return $null }
+    }
+    $rootFull = [System.IO.Path]::GetFullPath($RootPath).TrimEnd("\")
+    if ($rootFull -match "^[A-Za-z]:$") { $rootFull += "\" }
+    $candidate = $rootFull
+    if ($segments.Count -gt 0) {
+        $candidate = [System.IO.Path]::GetFullPath(
+            (Join-Path $rootFull ($segments -join "\")))
+    }
+    $rootPrefix = $rootFull
+    if (-not $rootPrefix.EndsWith("\")) { $rootPrefix += "\" }
+    if ($candidate -ne $rootFull.TrimEnd("\") -and
+            $candidate -ne $rootFull -and
+            -not $candidate.StartsWith($rootPrefix,
+                [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $null
+    }
+    # Reject reparse points (junction/symlink) below the root so a
+    # link inside the folder cannot escape the allow-list.
+    $current = $rootFull
+    foreach ($seg in $segments) {
+        $current = Join-Path $current $seg
+        if (Test-Path -LiteralPath $current) {
+            try {
+                $item = Get-Item -LiteralPath $current -Force `
+                    -ErrorAction Stop
+                if ($item.Attributes -band
+                        [System.IO.FileAttributes]::ReparsePoint) {
+                    return $null
+                }
+            } catch { return $null }
+        } else {
+            break
+        }
+    }
+    return $candidate
+}
+function Invoke-FilesListRequest {
+    param($Context, [string]$Origin)
+    $query = $Context.Request.Url.Query
+    $rootName = Get-QueryParam -Query $query -Name "root"
+    $relPath = Get-QueryParam -Query $query -Name "path"
+    if (-not $rootName) {
+        $rootList = @($script:FileRoots | ForEach-Object {
+            [ordered]@{ name = $_.Name; path = $_.Path } })
+        Send-JsonObject -Context $Context -StatusCode 200 `
+            -Origin $Origin -Object ([ordered]@{
+                roots = $rootList
+                maxUploadBytes = $script:MaxUploadBytes
+            })
+        return
+    }
+    $root = Get-FileRootByName -Name $rootName
+    if (-not $root) {
+        Send-JsonObject -Context $Context -StatusCode 404 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "root_not_found"
+                message = "許可フォルダが見つかりません。" })
+        return
+    }
+    $target = Resolve-AllowedPath -RootPath $root.Path `
+        -RelativePath $relPath
+    if (-not $target -or
+            -not (Test-Path -LiteralPath $target -PathType Container)) {
+        Send-JsonObject -Context $Context -StatusCode 404 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "not_found"
+                message = "フォルダが見つかりません。" })
+        return
+    }
+    $entries = New-Object System.Collections.ArrayList
+    $truncated = $false
+    try {
+        $items = @(Get-ChildItem -LiteralPath $target -Force `
+            -ErrorAction Stop | Sort-Object `
+            @{ Expression = { -not $_.PSIsContainer } }, Name)
+    } catch {
+        Send-JsonObject -Context $Context -StatusCode 500 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "list_failed"
+                message = $_.Exception.Message })
+        return
+    }
+    foreach ($item in $items) {
+        if ($entries.Count -ge 2000) { $truncated = $true; break }
+        $isReparse = [bool]($item.Attributes -band
+            [System.IO.FileAttributes]::ReparsePoint)
+        [void]$entries.Add([ordered]@{
+            name = $item.Name
+            isDir = [bool]$item.PSIsContainer
+            size = $(if ($item.PSIsContainer) { $null }
+                     else { [long]$item.Length })
+            modified = $item.LastWriteTime.ToString("o")
+            isLink = $isReparse
+        })
+    }
+    Send-JsonObject -Context $Context -StatusCode 200 `
+        -Origin $Origin -Object ([ordered]@{
+            root = $root.Name
+            path = $(if ($relPath) { $relPath } else { "" })
+            entries = @($entries.ToArray())
+            truncated = $truncated
+            maxUploadBytes = $script:MaxUploadBytes
+        })
+}
+function Invoke-FilesDownloadRequest {
+    param($Context, [string]$Origin)
+    $query = $Context.Request.Url.Query
+    $rootName = Get-QueryParam -Query $query -Name "root"
+    $relPath = Get-QueryParam -Query $query -Name "path"
+    $root = Get-FileRootByName -Name $rootName
+    if (-not $root -or -not $relPath) {
+        Send-JsonObject -Context $Context -StatusCode 404 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "not_found"
+                message = "ファイルが見つかりません。" })
+        return
+    }
+    $target = Resolve-AllowedPath -RootPath $root.Path `
+        -RelativePath $relPath
+    if (-not $target -or
+            -not (Test-Path -LiteralPath $target -PathType Leaf)) {
+        Send-JsonObject -Context $Context -StatusCode 404 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "not_found"
+                message = "ファイルが見つかりません。" })
+        return
+    }
+    $response = $Context.Response
+    $fileStream = $null
+    try {
+        $fileInfo = New-Object System.IO.FileInfo($target)
+        $fileStream = [System.IO.File]::OpenRead($target)
+        $response.StatusCode = 200
+        $response.ContentType = "application/octet-stream"
+        $encodedName = [System.Uri]::EscapeDataString($fileInfo.Name)
+        $response.Headers["Content-Disposition"] =
+            "attachment; filename*=UTF-8''" + $encodedName
+        if (-not [string]::IsNullOrWhiteSpace($Origin) -and
+                (Test-AllowedOrigin -Origin $Origin)) {
+            $response.Headers["Access-Control-Allow-Origin"] = $Origin
+            $response.Headers["Access-Control-Allow-Private-Network"] =
+                "true"
+            $response.Headers["Access-Control-Expose-Headers"] =
+                "Content-Disposition"
+            $response.Headers["Vary"] = "Origin"
+        }
+        $response.ContentLength64 = $fileInfo.Length
+        $buffer = New-Object byte[] 65536
+        while (($read = $fileStream.Read(
+                $buffer, 0, $buffer.Length)) -gt 0) {
+            $response.OutputStream.Write($buffer, 0, $read)
+        }
+    } catch {
+        # Client disconnected mid-download etc.
+    } finally {
+        if ($fileStream) { try { $fileStream.Dispose() } catch { } }
+        try { $response.OutputStream.Close() } catch { }
+        try { $response.Close() } catch { }
+    }
+}
+function Invoke-FilesUploadRequest {
+    param($Context, [string]$Origin)
+    $request = $Context.Request
+    $query = $request.Url.Query
+    $rootName = Get-QueryParam -Query $query -Name "root"
+    $relPath = Get-QueryParam -Query $query -Name "path"
+    $root = Get-FileRootByName -Name $rootName
+    if (-not $root) {
+        Send-JsonObject -Context $Context -StatusCode 404 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "root_not_found"
+                message = "許可フォルダが見つかりません。" })
+        return
+    }
+    $dirTarget = Resolve-AllowedPath -RootPath $root.Path `
+        -RelativePath $relPath
+    if (-not $dirTarget -or
+            -not (Test-Path -LiteralPath $dirTarget -PathType Container)) {
+        Send-JsonObject -Context $Context -StatusCode 404 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "not_found"
+                message = "アップロード先フォルダが見つかりません。" })
+        return
+    }
+    $rawName = $request.Headers["X-File-Name"]
+    $fileName = $null
+    if ($rawName) {
+        try {
+            $fileName = [System.Uri]::UnescapeDataString($rawName)
+        } catch { $fileName = $rawName }
+    }
+    if ($fileName) {
+        $fileName = [System.IO.Path]::GetFileName(
+            ($fileName -replace "/", "\"))
+    }
+    if ([string]::IsNullOrWhiteSpace($fileName) -or
+            $fileName -match '[<>:"/\\|?*]') {
+        Send-JsonObject -Context $Context -StatusCode 400 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "invalid_name"
+                message = "ファイル名が不正です。" })
+        return
+    }
+    if ($request.ContentLength64 -gt $script:MaxUploadBytes) {
+        Send-JsonObject -Context $Context -StatusCode 413 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "too_large"
+                message = ("ファイルが大きすぎます（上限 {0} バイト）。" `
+                    -f $script:MaxUploadBytes) })
+        return
+    }
+    # Never overwrite: pick "name (1).ext" style unique name.
+    $finalPath = Join-Path $dirTarget $fileName
+    if (Test-Path -LiteralPath $finalPath) {
+        $stem = [System.IO.Path]::GetFileNameWithoutExtension($fileName)
+        $ext = [System.IO.Path]::GetExtension($fileName)
+        $n = 1
+        do {
+            $candidateName = "{0} ({1}){2}" -f $stem, $n, $ext
+            $finalPath = Join-Path $dirTarget $candidateName
+            $n++
+        } while ((Test-Path -LiteralPath $finalPath) -and $n -lt 10000)
+        $fileName = $candidateName
+    }
+    $tempPath = Join-Path $dirTarget (
+        ".uploading-" + [Guid]::NewGuid().ToString("N") + ".tmp")
+    $outStream = $null
+    $total = [long]0
+    $tooLarge = $false
+    try {
+        $outStream = [System.IO.File]::Create($tempPath)
+        $buffer = New-Object byte[] 65536
+        $inStream = $request.InputStream
+        while (($read = $inStream.Read(
+                $buffer, 0, $buffer.Length)) -gt 0) {
+            $total += $read
+            if ($total -gt $script:MaxUploadBytes) {
+                $tooLarge = $true
+                break
+            }
+            $outStream.Write($buffer, 0, $read)
+        }
+    } catch {
+        if ($outStream) { try { $outStream.Dispose() } catch { } }
+        try { Remove-Item -LiteralPath $tempPath -Force `
+            -ErrorAction SilentlyContinue } catch { }
+        Send-JsonObject -Context $Context -StatusCode 500 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "upload_failed"
+                message = $_.Exception.Message })
+        return
+    }
+    if ($outStream) { try { $outStream.Dispose() } catch { } }
+    if ($tooLarge) {
+        try { Remove-Item -LiteralPath $tempPath -Force `
+            -ErrorAction SilentlyContinue } catch { }
+        Send-JsonObject -Context $Context -StatusCode 413 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "too_large"
+                message = ("ファイルが大きすぎます（上限 {0} バイト）。" `
+                    -f $script:MaxUploadBytes) })
+        return
+    }
+    try {
+        Move-Item -LiteralPath $tempPath -Destination $finalPath
+    } catch {
+        try { Remove-Item -LiteralPath $tempPath -Force `
+            -ErrorAction SilentlyContinue } catch { }
+        Send-JsonObject -Context $Context -StatusCode 500 `
+            -Origin $Origin -Object ([ordered]@{
+                error = "upload_failed"
+                message = $_.Exception.Message })
+        return
+    }
+    Write-Host ("[files] アップロード受信: {0} ({1} バイト)" -f `
+        $finalPath, $total)
+    Send-JsonObject -Context $Context -StatusCode 200 `
+        -Origin $Origin -Object ([ordered]@{
+            ok = $true
+            name = $fileName
+            size = $total
+            message = "アップロードしました（同名がある場合は自動リネーム）。"
+        })
 }
 # Small native helper (compiled once per process, shared by all
 # runspaces) for the search index: substring search over up to
@@ -7599,8 +8340,9 @@ function Send-Response {
             (Test-AllowedOrigin -Origin $Origin)) {
             $response.Headers["Access-Control-Allow-Origin"] = $Origin
             $response.Headers["Access-Control-Allow-Private-Network"] = "true"
-            $response.Headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
-            $response.Headers["Access-Control-Allow-Headers"] = "Content-Type"
+            $response.Headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+            $response.Headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-File-Name"
+            $response.Headers["Access-Control-Expose-Headers"] = "Content-Disposition"
             $response.Headers["Access-Control-Max-Age"] = "600"
             $response.Headers["Vary"] = "Origin"
         }
@@ -7633,7 +8375,7 @@ code { background: #eee; padding: 0.1em 0.4em; border-radius: 4px; }
 </head>
 <body>
 <h1>Aoi PC Monitor Agent</h1>
-<p>ローカル監視エージェントは動作中です（PC本体へは読み取り専用、127.0.0.1のみ）。</p>
+<p>PC監視エージェントは動作中です（既定は127.0.0.1のみ。-RemoteAccess時はTailscaleアドレスでも待ち受け、パスワード認証必須）。</p>
 <ul>
 <li>バージョン: $AgentVersion</li>
 <li>ポート: $Port</li>
@@ -8891,20 +9633,100 @@ function Stop-Collector {
     }
 }
 
+# v1.9.0: one-shot password / token management, then exit.
+if ($SetPassword) {
+    if (Set-AgentPassword) { exit 0 } else { exit 1 }
+}
+if ($RevokeTokens) {
+    [void](Load-AuthData)
+    if ($script:AuthData) {
+        $script:AuthData.tokens = @()
+        Save-AuthData
+        Write-Host "発行済みトークンをすべて失効しました。"
+    } else {
+        Write-Host "auth.json がありません（パスワード未設定）。"
+    }
+    exit 0
+}
+[void](Load-AuthData)
+if ($MaxUploadMB -gt 0) {
+    $script:MaxUploadBytes = [long]$MaxUploadMB * 1MB
+}
+[void](Load-FileRoots -ParamRoots $FileRoot)
+$script:RemoteAccessActive = $false
+$tailscaleAddresses = @()
+if ($RemoteAccess) {
+    $tailscaleAddresses = @(Get-TailscaleAddresses)
+    if ($tailscaleAddresses.Count -eq 0) {
+        Write-Host ("[remote] Tailscaleアドレス（100.64.0.0/10）が" +
+            "見つかりません。Tailscaleが接続されているか確認して" +
+            "ください。リモート待受はせず、127.0.0.1のみで" +
+            "起動します。") -ForegroundColor Yellow
+    } elseif (-not (Test-PasswordConfigured)) {
+        Write-Host ("[remote] パスワード未設定のため、リモート" +
+            "アクセスは全て拒否されます。先に -SetPassword を" +
+            "実行してください。") -ForegroundColor Yellow
+    }
+}
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add("http://127.0.0.1:$Port/")
+foreach ($tsAddr in $tailscaleAddresses) {
+    $listener.Prefixes.Add("http://${tsAddr}:$Port/")
+}
 try {
     $listener.Start()
+    if ($tailscaleAddresses.Count -gt 0) {
+        $script:RemoteAccessActive = $true
+        $script:ListenAddresses =
+            @("127.0.0.1") + $tailscaleAddresses
+    }
 } catch {
-    Write-Host "エージェントを起動できませんでした: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "ポート $Port が他のアプリに使われていないか確認してください。"
-    Write-Host "権限エラーの場合は、管理者PowerShellで次を一度だけ実行すると使えるようになります:"
-    Write-Host "  netsh http add urlacl url=http://127.0.0.1:$Port/ user=$env:USERNAME"
-    exit 1
+    if ($tailscaleAddresses.Count -gt 0) {
+        # Binding a non-loopback prefix can need a urlacl
+        # reservation. Fall back to loopback only and explain.
+        Write-Host ("[remote] Tailscaleアドレスで待ち受けでき" +
+            "ませんでした: $($_.Exception.Message)") `
+            -ForegroundColor Yellow
+        foreach ($tsAddr in $tailscaleAddresses) {
+            Write-Host ("  管理者PowerShellで一度だけ実行: " +
+                "netsh http add urlacl " +
+                "url=http://${tsAddr}:$Port/ user=$env:USERNAME")
+        }
+        Write-Host "  127.0.0.1のみで起動を続けます。"
+        $listener = New-Object System.Net.HttpListener
+        $listener.Prefixes.Add("http://127.0.0.1:$Port/")
+        try { $listener.Start() } catch {
+            Write-Host "エージェントを起動できませんでした: $($_.Exception.Message)" -ForegroundColor Red
+            exit 1
+        }
+    } else {
+        Write-Host "エージェントを起動できませんでした: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "ポート $Port が他のアプリに使われていないか確認してください。"
+        Write-Host "権限エラーの場合は、管理者PowerShellで次を一度だけ実行すると使えるようになります:"
+        Write-Host "  netsh http add urlacl url=http://127.0.0.1:$Port/ user=$env:USERNAME"
+        exit 1
+    }
 }
 
 Write-Host "Aoi PC Monitor Agent v$AgentVersion" -ForegroundColor Cyan
-Write-Host "  http://127.0.0.1:$Port/  (127.0.0.1のみ、読み取り専用)"
+if ($script:RemoteAccessActive) {
+    foreach ($listenAddr in $script:ListenAddresses) {
+        Write-Host "  http://${listenAddr}:$Port/"
+    }
+    Write-Host "  リモートアクセス有効（Tailscale内のみ、パスワード認証必須）"
+} else {
+    Write-Host "  http://127.0.0.1:$Port/  (127.0.0.1のみ)"
+}
+if ($script:FileRoots.Count -gt 0) {
+    Write-Host ("  ファイルやり取り: 許可フォルダ {0} 件" +
+        "（一覧・ダウンロード・アップロードのみ、認証必須）" -f `
+        $script:FileRoots.Count)
+    foreach ($fr in $script:FileRoots) {
+        Write-Host "    - $($fr.Name): $($fr.Path)"
+    }
+} else {
+    Write-Host "  ファイルやり取り: 無効（-FileRoot で許可フォルダを指定）"
+}
 Write-Host "  収集間隔: $($script:IntervalMs)ms（-IntervalMs で変更可）"
 Write-Host "  スタートページ https://aoi-avent.github.io/ のPCモニターから接続できます。"
 Write-Host "  終了するには Ctrl+C を押してください。"
@@ -9007,17 +9829,85 @@ try {
                 continue
             }
 
-            if ($method -ne "GET") {
+            $postPaths = @("/api/login", "/api/logout",
+                "/api/files/upload")
+            if ($method -ne "GET" -and
+                    -not ($method -eq "POST" -and
+                        $postPaths -contains $path)) {
                 $body = [ordered]@{
                     error = "method_not_allowed"
-                    message = "GETのみ対応しています。"
+                    message = "このメソッドは対応していません。"
                 } | ConvertTo-Json -Depth 4 -Compress
                 Send-Response -Context $context -StatusCode 405 `
                     -ContentType "application/json; charset=utf-8" -Body $body -Origin $origin
                 continue
             }
 
+            # v1.9.0 auth gate: non-loopback always needs a token;
+            # file API always needs one; -RequireLocalAuth extends
+            # it to loopback. /api/login is the only exemption.
+            $isLoopback = Test-IsLoopbackRequest -Request $request
+            $isFileApi = $path.StartsWith("/api/files")
+            $needsAuth = (-not $isLoopback) -or $isFileApi -or `
+                [bool]$RequireLocalAuth
+            if ($needsAuth -and $path -ne "/api/login") {
+                $token = Get-RequestToken -Request $request
+                if (-not (Test-AgentToken -Token $token)) {
+                    $body = [ordered]@{
+                        error = "unauthorized"
+                        authRequired = $true
+                        passwordSet = [bool](Test-PasswordConfigured)
+                        message = ("パスワード認証が必要です。" +
+                            "スタートページでログインしてください。")
+                    } | ConvertTo-Json -Depth 4 -Compress
+                    Send-Response -Context $context -StatusCode 401 `
+                        -ContentType "application/json; charset=utf-8" -Body $body -Origin $origin
+                    continue
+                }
+            }
+
             switch ($path) {
+                "/api/login" {
+                    if ($method -ne "POST") {
+                        Send-JsonObject -Context $context `
+                            -StatusCode 405 -Origin $origin `
+                            -Object ([ordered]@{
+                                error = "method_not_allowed"
+                                message = "POSTのみ対応しています。" })
+                    } else {
+                        Invoke-LoginRequest -Context $context `
+                            -Origin $origin
+                    }
+                }
+                "/api/logout" {
+                    $token = Get-RequestToken -Request $request
+                    if ($token) { Remove-AgentToken -Token $token }
+                    Send-JsonObject -Context $context `
+                        -StatusCode 200 -Origin $origin `
+                        -Object ([ordered]@{
+                            ok = $true
+                            message = "ログアウトしました。" })
+                }
+                "/api/files" {
+                    Invoke-FilesListRequest -Context $context `
+                        -Origin $origin
+                }
+                "/api/files/download" {
+                    Invoke-FilesDownloadRequest -Context $context `
+                        -Origin $origin
+                }
+                "/api/files/upload" {
+                    if ($method -ne "POST") {
+                        Send-JsonObject -Context $context `
+                            -StatusCode 405 -Origin $origin `
+                            -Object ([ordered]@{
+                                error = "method_not_allowed"
+                                message = "POSTのみ対応しています。" })
+                    } else {
+                        Invoke-FilesUploadRequest -Context $context `
+                            -Origin $origin
+                    }
+                }
                 "/api/metrics" {
                     Test-CollectorAlive
                     Publish-InlineSnapshotIfStale
@@ -9299,6 +10189,12 @@ try {
                             searchCount = [long]$searchStatus.count
                             searchProgress = $script:SharedState.SearchState.Progress
                         }
+                        remoteAccess = [bool]$script:RemoteAccessActive
+                        listenAddresses = @($script:ListenAddresses)
+                        authConfigured = [bool](Test-PasswordConfigured)
+                        requireLocalAuth = [bool]$RequireLocalAuth
+                        fileRootCount = [int]$script:FileRoots.Count
+                        fileApiEnabled = [bool]($script:FileRoots.Count -gt 0)
                         watchdogRestarts = [int]$script:SharedState.WatchdogRestarts
                         consecutiveWatchdogRestarts = [int]$script:SharedState.ConsecutiveWatchdogRestarts
                         refresherWorkerRestarts = [int]$script:RefreshState.WorkerRestarts

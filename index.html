@@ -1621,6 +1621,7 @@ const monTools = {
   diskmap: { drive: null, data: null, path: [], error: null, timer: null, demoTimer: null },
   search: { q: "", data: null, status: null, error: null, timer: null, debounce: null, seq: 0, demoTimer: null },
   history: { days: 30, data: null, error: null },
+  files: { roots: [], root: null, path: "", data: null, error: null, maxUploadBytes: null },
   tmRects: []
 };
 const agentBase = () => monitorUrl.replace(/\/api\/metrics\/?$/, "").replace(/\/$/, "");
@@ -1630,11 +1631,19 @@ async function agentGet(path) {
   const timer = setTimeout(() => ctrl.abort(), 20000);
   try {
     let res;
+    const init = { cache: "no-store", signal: ctrl.signal, headers: authHeaders() };
     try {
-      res = await fetch(url, { cache: "no-store", signal: ctrl.signal, targetAddressSpace: "local" });
+      res = await fetch(url, Object.assign({}, init, { targetAddressSpace: "local" }));
     } catch (e) {
       if (e && e.name === "AbortError") throw e;
-      res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+      res = await fetch(url, init);
+    }
+    if (res.status === 401) {
+      monitorAuthRequired = true;
+      try {
+        const info = await res.clone().json();
+        if (info && info.passwordSet === false) monitorPasswordSet = false;
+      } catch { }
     }
     if (!res.ok) { const err = new Error("HTTP " + res.status); err.status = res.status; throw err; }
     return await res.json();
@@ -1643,6 +1652,322 @@ async function agentGet(path) {
 const toolErrText = (e) => e && e.status === 404
   ? "この機能にはエージェント v1.8.0 以降が必要です（エージェントを差し替えて再起動してください）。"
   : "取得に失敗しました（" + esc(e && e.message || e) + "）。";
+
+/* ---------- v1.9.0 認証（Tailscale外出先アクセス） ----------
+   エージェントが401を返したらパスワード入力を表示し、ログインで
+   受け取ったトークン（30日有効）をこの端末のlocalStorageに保存する。
+   パスワード自体は保存しない。ファイルAPIは常時トークン必須。 */
+let monitorToken = store.get("aoi-monitor-token", "") || "";
+let monitorAuthRequired = false;
+let monitorPasswordSet = true;
+function authHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  if (monitorToken) h["Authorization"] = "Bearer " + monitorToken;
+  return h;
+}
+function isRemoteAgentUrl() {
+  try {
+    const u = new URL(monitorUrl);
+    return !(u.hostname === "127.0.0.1" || u.hostname === "localhost" ||
+             u.hostname === "::1");
+  } catch { return false; }
+}
+function mixedContentHint() {
+  if (location.protocol === "https:" && /^http:\/\//i.test(monitorUrl) &&
+      isRemoteAgentUrl()) {
+    return "注意: HTTPSのスタートページからHTTPのTailscaleアドレスへの接続は、ブラウザのMixed Content制限でブロックされる場合があります。" +
+      "つながらない場合は README の「Tailscale ServeでHTTPS化」を試してください。";
+  }
+  return "";
+}
+async function agentFetch(path, options) {
+  const opts = options || {};
+  const url = agentBase() + path;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || 30000);
+  try {
+    const init = { method: opts.method || "GET", cache: "no-store",
+      signal: ctrl.signal, headers: authHeaders(opts.headers) };
+    if (opts.body != null) init.body = opts.body;
+    let res;
+    try {
+      res = await fetch(url, Object.assign({}, init,
+        { targetAddressSpace: "local" }));
+    } catch (e) {
+      if (e && e.name === "AbortError") throw e;
+      res = await fetch(url, init);
+    }
+    if (res.status === 401 && !opts.allow401) {
+      let info = null;
+      try { info = await res.clone().json(); } catch { }
+      monitorAuthRequired = true;
+      if (info && info.passwordSet === false) monitorPasswordSet = false;
+      const err = new Error("unauthorized");
+      err.status = 401;
+      throw err;
+    }
+    return res;
+  } finally { clearTimeout(timer); }
+}
+async function doMonitorLogin(password) {
+  const res = await agentFetch("/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+    timeoutMs: 15000, allow401: true
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.token) {
+    throw new Error(data.message || ("ログイン失敗 (HTTP " + res.status + ")"));
+  }
+  monitorToken = data.token;
+  store.set("aoi-monitor-token", monitorToken);
+  monitorAuthRequired = false;
+}
+async function doMonitorLogout() {
+  try {
+    await agentFetch("/api/logout", { method: "POST", timeoutMs: 5000 });
+  } catch { }
+  monitorToken = "";
+  store.set("aoi-monitor-token", "");
+  monitorData = null;
+  pollMonitor(true);
+}
+function renderMonitorLogin(message) {
+  if (!message && document.getElementById("monitorPasswordInput")) return;
+  const hint = mixedContentHint();
+  $("#monitorBody").innerHTML = `
+    <div class="mon-head"><h1>${rpg() ? "ステータス画面" : "PCモニター"}</h1>
+      <span class="mon-status offline">パスワード認証</span>
+      <span class="sub">${esc(monitorUrl)}</span></div>
+    <div class="mon-offline">
+      <h2>${rpg() ? "🔐 あいことばを入れてください" : "パスワードを入力してください"}</h2>
+      ${monitorPasswordSet ? "" :
+        "エージェント側でパスワードが未設定です。自宅PCで <code>start-pc-monitor.bat -SetPassword</code> を実行して設定してください。<br><br>"}
+      外出先アクセス（Tailscale経由）では、自宅PCのエージェントが
+      パスワード認証を要求します。ログインすると、この端末に
+      30日間有効なトークンが保存されます（パスワード自体は保存されません）。
+      <div class="tool-bar" style="margin-top:12px">
+        <input type="password" id="monitorPasswordInput"
+          placeholder="パスワード" autocomplete="current-password"
+          aria-label="パスワード" style="flex:1;min-width:min(280px,70vw)">
+        <button class="abtn" id="monitorLoginBtn">ログイン</button>
+      </div>
+      <div class="tool-status" id="monitorLoginStatus">${esc(message || "")}</div>
+      ${hint ? `<div class="tool-status" style="margin-top:8px">${esc(hint)}</div>` : ""}
+    </div>
+    <div class="mon-settings">
+      <span>エージェントURL</span>
+      <input id="monitorUrlInput" value="${esc(monitorUrl)}" spellcheck="false">
+      <button class="abtn" id="monitorUrlSave">保存して再接続</button>
+    </div>`;
+  const login = async () => {
+    const pw = $("#monitorPasswordInput").value;
+    const st = $("#monitorLoginStatus");
+    if (!pw) { st.textContent = "パスワードを入力してください。"; return; }
+    st.textContent = "ログイン中…";
+    try {
+      await doMonitorLogin(pw);
+      st.textContent = "ログインしました。接続中…";
+      resetTools();
+      pollMonitor(true);
+    } catch (e) {
+      st.innerHTML = `<span class="err">${esc(e.message || e)}</span>`;
+    }
+  };
+  $("#monitorLoginBtn").addEventListener("click", login);
+  $("#monitorPasswordInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") login();
+  });
+  const save = $("#monitorUrlSave");
+  if (save) save.addEventListener("click", () => {
+    monitorUrl = $("#monitorUrlInput").value.trim() || MONITOR_DEFAULT_URL;
+    store.set("aoi-monitor-url", monitorUrl);
+    monitorAuthRequired = false;
+    resetTools();
+    pollMonitor(true);
+  });
+  $("#monitorStatusText").textContent = "パスワード認証が必要です";
+  $("#sideMonitorState").textContent = "認証待ち";
+  const pwInput = $("#monitorPasswordInput");
+  if (pwInput) pwInput.focus();
+}
+
+/* ---------- v1.9.0 ファイルやり取り ----------
+   許可フォルダ（エージェント側で明示したもの）の一覧・
+   ダウンロード・アップロードのみ。削除/リネーム/移動なし。
+   同名アップロードはエージェント側で自動リネームされる。 */
+function demoFiles(root, path) {
+  const now = Date.now();
+  const all = {
+    "": [
+      { name: "写真", isDir: true, size: null, modified: new Date(now - 86400e3).toISOString() },
+      { name: "作業メモ.txt", isDir: false, size: 2048, modified: new Date(now - 3600e3).toISOString() },
+      { name: "ロゴ完成.ai", isDir: false, size: 18 * 1024 * 1024, modified: new Date(now - 7200e3).toISOString() }
+    ],
+    "写真": [
+      { name: "IMG_4821.NEF", isDir: false, size: 24 * 1024 * 1024, modified: new Date(now - 86400e3 * 2).toISOString() }
+    ]
+  };
+  return { root: root || "共有（デモ）", path: path || "",
+    entries: all[path || ""] || [], truncated: false,
+    maxUploadBytes: 2 * 1024 ** 3 };
+}
+async function loadFiles() {
+  const fs = monTools.files;
+  if (monitorDemo) {
+    if (!fs.root) {
+      fs.roots = [{ name: "共有（デモ）", path: "D:\\share" }];
+      fs.root = fs.roots[0].name;
+    }
+    fs.data = demoFiles(fs.root, fs.path);
+    fs.error = null;
+    updateFilesUI();
+    return;
+  }
+  try {
+    if (!fs.root) {
+      const info = await agentGet("/api/files");
+      fs.roots = info.roots || [];
+      fs.maxUploadBytes = info.maxUploadBytes;
+      if (fs.roots.length) fs.root = fs.roots[0].name;
+      else {
+        fs.data = null; fs.error = null;
+        updateFilesUI();
+        return;
+      }
+    }
+    fs.data = await agentGet("/api/files?root=" +
+      encodeURIComponent(fs.root) + "&path=" + encodeURIComponent(fs.path));
+    fs.maxUploadBytes = fs.data.maxUploadBytes;
+    fs.error = null;
+  } catch (e) {
+    fs.error = e;
+    if (e && e.status === 401 && monitorOpen) renderMonitorLogin();
+  }
+  updateFilesUI();
+}
+function filesStatusText() {
+  const fs = monTools.files;
+  if (fs.error) {
+    if (fs.error.status === 401)
+      return "ファイルやり取りにはパスワード認証が必要です（上のログインからどうぞ）。";
+    if (fs.error.status === 404)
+      return "この機能にはエージェント v1.9.0 以降が必要です。";
+    return toolErrText(fs.error);
+  }
+  if (!fs.roots.length)
+    return "許可フォルダが未設定です。自宅PCで -FileRoot \"D:\\share\" のように指定して起動してください（README参照）。";
+  const max = fs.maxUploadBytes ? " ・ アップロード上限 " + fmtBytes(fs.maxUploadBytes) : "";
+  return "一覧・ダウンロード・アップロードのみ（削除はできません。同名は自動リネーム）" + max;
+}
+function updateFilesUI() {
+  if (!monTools.node) return;
+  const fs = monTools.files;
+  const sel = monTools.node.querySelector("#monFileRootSel");
+  const status = monTools.node.querySelector("#monFilesStatus");
+  const crumbs = monTools.node.querySelector("#monFileCrumbs");
+  const list = monTools.node.querySelector("#monFilesList");
+  if (!sel || !status || !list) return;
+  const key = fs.roots.map((r) => r.name).join(",");
+  if (sel.dataset.key !== key) {
+    sel.dataset.key = key;
+    sel.innerHTML = fs.roots.map((r) =>
+      `<option value="${esc(r.name)}">${esc(r.name)}</option>`).join("");
+  }
+  if (fs.root) sel.value = fs.root;
+  status.textContent = filesStatusText();
+  const parts = fs.path ? fs.path.split("/") : [];
+  crumbs.innerHTML = `<button class="abtn" data-fdepth="0">${esc(fs.root || "（未設定）")}</button>` +
+    parts.map((p, i) =>
+      ` / <button class="abtn" data-fdepth="${i + 1}">${esc(p)}</button>`).join("");
+  if (!fs.data) { list.innerHTML = ""; return; }
+  const rows = (fs.data.entries || []).map((e) => {
+    const when = e.modified ? new Date(e.modified).toLocaleString("ja-JP") : "—";
+    if (e.isDir) {
+      return `<tr><td>📁 <button class="abtn" data-fdir="${esc(e.name)}" ${e.isLink ? "disabled title=\"リンク先は開けません\"" : ""}>${esc(e.name)}</button>${e.isLink ? "（リンク）" : ""}</td>
+        <td>—</td><td>${esc(when)}</td><td></td></tr>`;
+    }
+    return `<tr><td>📄 ${esc(e.name)}${e.isLink ? "（リンク）" : ""}</td>
+      <td>${fmtBytes(e.size)}</td><td>${esc(when)}</td>
+      <td>${e.isLink ? "" : `<button class="abtn" data-fdl="${esc(e.name)}">ダウンロード</button>`}</td></tr>`;
+  }).join("");
+  list.innerHTML = `<table><tr><th>名前</th><th>サイズ</th><th>更新日時</th><th></th></tr>
+    ${rows || '<tr><td colspan="4">空のフォルダです。</td></tr>'}</table>` +
+    (fs.data.truncated ? `<div class="tool-status">件数が多いため先頭2000件のみ表示しています。</div>` : "");
+}
+async function downloadFile(name) {
+  const fs = monTools.files;
+  const rel = fs.path ? fs.path + "/" + name : name;
+  if (monitorDemo) { alert("デモ表示のためダウンロードはできません。"); return; }
+  const status = monTools.node.querySelector("#monFilesStatus");
+  try {
+    status.textContent = name + " をダウンロード中…";
+    const res = await agentFetch("/api/files/download?root=" +
+      encodeURIComponent(fs.root) + "&path=" + encodeURIComponent(rel),
+      { timeoutMs: 10 * 60 * 1000 });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    status.textContent = filesStatusText();
+  } catch (e) {
+    status.innerHTML = `<span class="err">ダウンロード失敗: ${esc(e.message || e)}</span>`;
+    if (e && e.status === 401 && monitorOpen) renderMonitorLogin();
+  }
+}
+function uploadFiles(fileList) {
+  const fs = monTools.files;
+  const files = [...fileList];
+  if (!files.length) return;
+  if (monitorDemo) { alert("デモ表示のためアップロードはできません。"); return; }
+  if (!fs.root) { alert("許可フォルダが未設定です。"); return; }
+  const status = monTools.node.querySelector("#monFilesStatus");
+  let index = 0;
+  const next = () => {
+    if (index >= files.length) { loadFiles(); return; }
+    const file = files[index++];
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", agentBase() + "/api/files/upload?root=" +
+      encodeURIComponent(fs.root) + "&path=" + encodeURIComponent(fs.path));
+    if (monitorToken)
+      xhr.setRequestHeader("Authorization", "Bearer " + monitorToken);
+    xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable)
+        status.textContent = file.name + " をアップロード中… " +
+          Math.round(e.loaded / e.total * 100) + "%（" +
+          fmtBytes(e.loaded) + " / " + fmtBytes(e.total) + "）";
+    };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch { }
+      if (xhr.status === 401) {
+        monitorAuthRequired = true;
+        if (monitorOpen) renderMonitorLogin();
+        return;
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        status.innerHTML = `<span class="err">${esc(file.name)} のアップロード失敗: ${esc(data.message || ("HTTP " + xhr.status))}</span>`;
+        return;
+      }
+      status.textContent = (data.name || file.name) + " をアップロードしました。";
+      next();
+    };
+    xhr.onerror = () => {
+      status.innerHTML = `<span class="err">${esc(file.name)} のアップロードに失敗しました（接続エラー）。</span>`;
+    };
+    xhr.send(file);
+  };
+  next();
+}
 
 /* ----- デモ用ダミーデータ ----- */
 function demoNode(name, path, sizeGB, children) {
@@ -1763,6 +2088,20 @@ function toolsHtml() {
     <div class="tool-status" id="monSearchStatus">インデックス状態を確認中…</div>
     <div id="monSearchResults"></div>
   </section>
+  <section class="mon-tool" id="monFilesTool">
+    <h3>${rpg() ? "🎒 ファイルやり取り（どうぐぶくろ）" : "ファイルやり取り"}</h3>
+    <div class="tool-bar">
+      <label>許可フォルダ <select id="monFileRootSel" aria-label="許可フォルダ選択"></select></label>
+      <button class="abtn" id="monFilesReload">再読み込み</button>
+      <label class="abtn" style="cursor:pointer">アップロード
+        <input type="file" id="monFilesUpload" multiple style="display:none">
+      </label>
+      <span class="tool-status">ここへファイルをドラッグ＆ドロップでも送れます</span>
+    </div>
+    <div class="mon-crumbs" id="monFileCrumbs"></div>
+    <div class="tool-status" id="monFilesStatus">許可フォルダを確認中…</div>
+    <div id="monFilesList"></div>
+  </section>
   <section class="mon-tool" id="monHistoryTool">
     <h3>${rpg() ? "📈 健康状態の推移（からだの記録）" : "健康状態の推移"}</h3>
     <div class="tool-bar">
@@ -1779,6 +2118,7 @@ function resetTools() {
   monTools.diskmap = { drive: monTools.diskmap.drive, data: null, path: [], error: null, timer: null, demoTimer: null };
   monTools.search = { q: monTools.search.q, data: null, status: null, error: null, timer: null, debounce: null, seq: 0, demoTimer: null };
   monTools.history = { days: monTools.history.days, data: null, error: null };
+  monTools.files = { roots: [], root: null, path: "", data: null, error: null, maxUploadBytes: null };
   monTools.mode = null; monTools.drivesKey = "";
   if (monTools.node) { monTools.node.innerHTML = toolsHtml(); bindTools(); }
 }
@@ -1812,6 +2152,7 @@ function toolsLoadAll() {
   loadSearchStatus();
   if (monTools.search.q) runSearch();
   loadHistory();
+  loadFiles();
 }
 function bindTools() {
   const n = monTools.node, q = (s) => n.querySelector(s);
@@ -1876,6 +2217,49 @@ function bindTools() {
     loadHistory();
   }));
   q("#monHistoryReload").addEventListener("click", loadHistory);
+  q("#monFileRootSel").addEventListener("change", (e) => {
+    monTools.files.root = e.target.value;
+    monTools.files.path = "";
+    loadFiles();
+  });
+  q("#monFilesReload").addEventListener("click", loadFiles);
+  q("#monFilesUpload").addEventListener("change", (e) => {
+    uploadFiles(e.target.files);
+    e.target.value = "";
+  });
+  q("#monFileCrumbs").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-fdepth]");
+    if (!b) return;
+    const depth = Number(b.dataset.fdepth);
+    const parts = monTools.files.path ? monTools.files.path.split("/") : [];
+    monTools.files.path = parts.slice(0, depth).join("/");
+    loadFiles();
+  });
+  q("#monFilesList").addEventListener("click", (e) => {
+    const dir = e.target.closest("button[data-fdir]");
+    if (dir) {
+      monTools.files.path = monTools.files.path
+        ? monTools.files.path + "/" + dir.dataset.fdir : dir.dataset.fdir;
+      loadFiles();
+      return;
+    }
+    const dl = e.target.closest("button[data-fdl]");
+    if (dl) downloadFile(dl.dataset.fdl);
+  });
+  const filesTool = q("#monFilesTool");
+  filesTool.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    filesTool.style.outline = "2px dashed #215dc6";
+  });
+  filesTool.addEventListener("dragleave", () => {
+    filesTool.style.outline = "";
+  });
+  filesTool.addEventListener("drop", (e) => {
+    e.preventDefault();
+    filesTool.style.outline = "";
+    if (e.dataTransfer && e.dataTransfer.files.length)
+      uploadFiles(e.dataTransfer.files);
+  });
 }
 window.addEventListener("resize", () => { if (monitorOpen && monTools.node) { drawTreemap(); drawHistoryCharts(); } });
 
@@ -2416,7 +2800,8 @@ function renderMonitor(data, mode) {
       <span>エージェントURL</span>
       <input id="monitorUrlInput" value="${esc(monitorUrl)}" spellcheck="false">
       <button class="abtn" id="monitorUrlSave">保存して再接続</button>
-      <span>${monitorIntervalMs / 1000}秒ごとに更新 ・ データはこのPCの中だけで完結します</span>
+      ${monitorToken ? '<button class="abtn" id="monitorLogoutBtn">ログアウト</button>' : ""}
+      <span>${monitorIntervalMs / 1000}秒ごとに更新 ・ 外出先ではエージェントURLにTailscaleアドレス（例: http://100.x.x.x:17321/api/metrics）を設定</span>
     </div>`;
 
   const toolsSlot = $("#monToolsSlot");
@@ -2433,6 +2818,8 @@ function renderMonitor(data, mode) {
     el.addEventListener("toggle", () => {
       el.open ? monOpenDetails.add(el.dataset.disk) : monOpenDetails.delete(el.dataset.disk);
     }));
+  const logoutBtn = $("#monitorLogoutBtn");
+  if (logoutBtn) logoutBtn.addEventListener("click", doMonitorLogout);
   const save = $("#monitorUrlSave");
   if (save) save.addEventListener("click", () => {
     monitorUrl = $("#monitorUrlInput").value.trim() || MONITOR_DEFAULT_URL;
@@ -2471,6 +2858,11 @@ function renderMonitorOffline() {
       ログイン時の自動起動や詳しい説明は
       <a href="monitor-agent/README.md" target="_blank" rel="noopener">monitor-agent/README.md</a> をどうぞ。
       まずは見た目だけ確認したい場合は、右下の「デモ表示」を押してください。
+      <br><br>
+      <b>外出先から見る場合:</b> 自宅PCで <code>-SetPassword</code> でパスワードを設定し、
+      <code>-RemoteAccess</code> 付きで起動したうえで、この端末にもTailscaleを入れて接続し、
+      エージェントURLにTailscaleアドレス（例: <code>http://100.x.x.x:17321/api/metrics</code>）を設定してください。
+      ${mixedContentHint() ? "<br>" + esc(mixedContentHint()) : ""}
     </div>
     <div class="mon-settings">
       <span>エージェントURL</span>
@@ -2502,12 +2894,23 @@ async function pollMonitor(force) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 9000);
     let res;
+    const init = { cache: "no-store", signal: ctrl.signal, headers: authHeaders() };
     try {
-      res = await fetch(monitorUrl, { cache: "no-store", signal: ctrl.signal, targetAddressSpace: "local" });
+      res = await fetch(monitorUrl, Object.assign({}, init, { targetAddressSpace: "local" }));
     } catch (e) {
       if (e && e.name === "AbortError") throw e;
-      res = await fetch(monitorUrl, { cache: "no-store", signal: ctrl.signal });
+      res = await fetch(monitorUrl, init);
     } finally { clearTimeout(timer); }
+    if (res.status === 401) {
+      monitorAuthRequired = true;
+      try {
+        const info = await res.clone().json();
+        if (info && info.passwordSet === false) monitorPasswordSet = false;
+      } catch { }
+      const err = new Error("unauthorized");
+      err.status = 401;
+      throw err;
+    }
     if (!res.ok) throw new Error("HTTP " + res.status);
     const fresh = await res.json();
     /* エージェント再起動直後など、詳細項目が未取得(null/空)のスナップショットで
@@ -2536,7 +2939,7 @@ async function pollMonitor(force) {
     monitorLastOk = Date.now();
     monitorFailures = 0;
     if (monitorOpen) {
-      const focused = document.activeElement && ["monitorUrlInput", "monSearchInput"].includes(document.activeElement.id);
+      const focused = document.activeElement && ["monitorUrlInput", "monSearchInput", "monitorPasswordInput"].includes(document.activeElement.id);
       if (monitorData.timestamp && monitorData.timestamp === monRenderedTs && !force && !wasOffline) {
         /* 同じスナップショット: 再描画も履歴追加もせず、鮮度だけ更新する */
         const age = monitorData.agent && monitorData.agent.snapshotAgeMs;
@@ -2556,6 +2959,12 @@ async function pollMonitor(force) {
       $("#sideMonitorState").textContent = "接続中";
     }
   } catch (e) {
+    if (e && e.status === 401) {
+      monitorOnline = false;
+      if (monitorOpen) renderMonitorLogin();
+      else { $("#sideMonitorState").textContent = "認証待ち"; }
+      return;
+    }
     monitorFailures++;
     /* 一時的な取得遅延で画面を落とさない: 直近データがあれば保持して再接続表示にする */
     if (monitorData && Date.now() - monitorLastOk < 20000) {
@@ -2642,7 +3051,7 @@ function setMonitorTheme(name) {
   monDetailHtml = "";
   if (monTools.node) {
     monTools.node.innerHTML = toolsHtml(); bindTools(); monTools.drivesKey = "";
-    updateDiskmapUI(); updateSearchUI(); updateHistoryUI();
+    updateDiskmapUI(); updateSearchUI(); updateHistoryUI(); updateFilesUI();
   }
   if (monitorOpen) pollMonitor(true);
 }
