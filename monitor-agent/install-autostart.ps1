@@ -6,12 +6,19 @@
   管理者権限は不要です。エージェントは非表示ウィンドウで起動します。
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1
+  powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -RemoteAccess -FileRoot "C:\,D:\,E:\,G:\"
   powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 #>
 param(
     [switch]$Uninstall,
     [int]$Port = 17321,
-    [int]$IntervalMs = 500
+    [int]$IntervalMs = 500,
+    # v1.9.1: agent options passed through to the scheduled task,
+    # so remote access / file exchange survive logon autostart.
+    [switch]$RemoteAccess,
+    [switch]$RequireLocalAuth,
+    [string[]]$FileRoot = @(),
+    [int]$MaxUploadMB = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,7 +49,27 @@ if (-not (Test-Path -LiteralPath $AgentPath)) {
 }
 
 $userId = "$env:USERDOMAIN\$env:USERNAME"
-$arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$AgentPath`" -Port $Port -IntervalMs $IntervalMs"
+$agentArgs = "-Port $Port -IntervalMs $IntervalMs"
+if ($RemoteAccess) { $agentArgs += " -RemoteAccess" }
+if ($RequireLocalAuth) { $agentArgs += " -RequireLocalAuth" }
+if ($FileRoot -and $FileRoot.Count -gt 0) {
+    # Normalize to a comma-joined list without trailing backslashes
+    # (a trailing \" would escape the closing quote on the task
+    # command line). The agent splits commas and restores drive
+    # roots like "C:" to "C:\".
+    $roots = @()
+    foreach ($r in $FileRoot) {
+        foreach ($part in ($r -split ",")) {
+            $t = $part.Trim().TrimEnd("\")
+            if ($t) { $roots += $t }
+        }
+    }
+    if ($roots.Count -gt 0) {
+        $agentArgs += " -FileRoot `"" + ($roots -join ",") + "`""
+    }
+}
+if ($MaxUploadMB -gt 0) { $agentArgs += " -MaxUploadMB $MaxUploadMB" }
+$arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$AgentPath`" $agentArgs"
 $action = New-ScheduledTaskAction -Execute "powershell.exe" `
     -Argument $arguments -WorkingDirectory $ScriptDir
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
@@ -53,7 +80,7 @@ $settings = New-ScheduledTaskSettingsSet `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -MultipleInstances IgnoreNew `
-    -RestartCount 3 `
+    -RestartCount 999 `
     -RestartInterval (New-TimeSpan -Minutes 1) `
     -ExecutionTimeLimit ([TimeSpan]::Zero)
 
@@ -61,6 +88,8 @@ Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
     -Principal $principal -Settings $settings -Force | Out-Null
 
 Write-Host "自動起動を登録しました（タスク「$TaskName」、次回ログオン時から非表示で起動）。" -ForegroundColor Green
+Write-Host "起動引数: $agentArgs"
+Write-Host "失敗時は1分間隔で自動再起動します。ターミナルを開いたままにする必要はありません。"
 
 # Start now unless something already listens on the port.
 $listening = $null
@@ -72,7 +101,8 @@ try {
     $listening = $null
 }
 if ($listening) {
-    Write-Host "ポート $Port はすでに使用中のため、今すぐの起動はしませんでした（エージェントが動いている可能性があります）。"
+    Write-Host "ポート $Port はすでに使用中のため、今すぐの起動はしませんでした（手動起動したエージェントが動いている可能性があります）。"
+    Write-Host "自動起動側へ切り替えるには、手動起動のターミナルを閉じてから、タスクスケジューラで「$TaskName」を実行するか、次回ログオンを待ってください。"
 } else {
     try {
         Start-ScheduledTask -TaskName $TaskName

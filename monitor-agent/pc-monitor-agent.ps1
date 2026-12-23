@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
   Aoi PC Monitor Agent (localhost by default; optional
-  Tailscale-only remote access with password, v1.9.0)
+  Tailscale-only remote access with password, v1.9.1)
 .DESCRIPTION
   Serves PC metrics as JSON at http://127.0.0.1:17321/api/metrics
   for the start page at https://aoi-avent.github.io/
@@ -79,7 +79,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.9.0"
+$AgentVersion = "1.9.1"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -322,6 +322,25 @@ function Get-DataDir {
             -Force -ErrorAction SilentlyContinue)
     }
     return $script:DataDir
+}
+
+# v1.9.1: append-only agent log (data\agent.log) so autostart
+# (hidden window) runs still leave startup / error / listen
+# address records. Rotates at 1MB, keeping one previous file.
+function Write-AgentLog {
+    param([string]$Message)
+    try {
+        $logPath = Join-Path (Get-DataDir) "agent.log"
+        if ((Test-Path -LiteralPath $logPath) -and
+                (Get-Item -LiteralPath $logPath).Length -gt 1MB) {
+            Move-Item -LiteralPath $logPath `
+                -Destination ($logPath + ".1") -Force `
+                -ErrorAction SilentlyContinue
+        }
+        $line = "{0} {1}" -f (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"), $Message
+        [System.IO.File]::AppendAllText($logPath, $line + "`r`n",
+            [System.Text.Encoding]::UTF8)
+    } catch { }
 }
 
 # ---------- v1.9.0: remote access (Tailscale only) + password + files ----------
@@ -699,7 +718,15 @@ function Load-FileRoots {
     }
     foreach ($p in @($ParamRoots)) {
         if (-not [string]::IsNullOrWhiteSpace($p)) {
-            [void]$roots.Add(@{ Name = $null; Path = $p.Trim() })
+            # v1.9.1: accept comma-joined roots in one string
+            # (-FileRoot "C:\,D:\") as well as separate values.
+            foreach ($part in ($p -split ",")) {
+                $t = $part.Trim()
+                if ($t -match "^[A-Za-z]:$") { $t += "\" }
+                if ($t) {
+                    [void]$roots.Add(@{ Name = $null; Path = $t })
+                }
+            }
         }
     }
     $resolved = New-Object System.Collections.ArrayList
@@ -9668,6 +9695,24 @@ if ($RemoteAccess) {
             "実行してください。") -ForegroundColor Yellow
     }
 }
+# v1.9.1: double-start guard. If something already listens on
+# the loopback port, assume an agent instance is running and
+# exit quietly (exit 0 so the scheduled task does not restart
+# this copy in a loop).
+$portInUse = $false
+try {
+    $existing = Get-NetTCPConnection -LocalAddress "127.0.0.1" `
+        -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($existing) { $portInUse = $true }
+} catch { }
+if ($portInUse) {
+    $msg = "[startup] ポート $Port は既に使用中のため起動しません" +
+        "（エージェントが既に動いている可能性があります）。"
+    Write-Host $msg -ForegroundColor Yellow
+    Write-AgentLog $msg
+    exit 0
+}
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add("http://127.0.0.1:$Port/")
 foreach ($tsAddr in $tailscaleAddresses) {
@@ -9697,10 +9742,12 @@ try {
         $listener.Prefixes.Add("http://127.0.0.1:$Port/")
         try { $listener.Start() } catch {
             Write-Host "エージェントを起動できませんでした: $($_.Exception.Message)" -ForegroundColor Red
+            Write-AgentLog ("[startup] 起動失敗: " + $_.Exception.Message)
             exit 1
         }
     } else {
         Write-Host "エージェントを起動できませんでした: $($_.Exception.Message)" -ForegroundColor Red
+        Write-AgentLog ("[startup] 起動失敗: " + $_.Exception.Message)
         Write-Host "ポート $Port が他のアプリに使われていないか確認してください。"
         Write-Host "権限エラーの場合は、管理者PowerShellで次を一度だけ実行すると使えるようになります:"
         Write-Host "  netsh http add urlacl url=http://127.0.0.1:$Port/ user=$env:USERNAME"
@@ -9709,6 +9756,10 @@ try {
 }
 
 Write-Host "Aoi PC Monitor Agent v$AgentVersion" -ForegroundColor Cyan
+Write-AgentLog ("Aoi PC Monitor Agent v$AgentVersion 起動 " +
+    "(RemoteAccess=$([bool]$RemoteAccess), " +
+    "listen=$($script:ListenAddresses -join ','), " +
+    "fileRoots=$($script:FileRoots.Count))")
 if ($script:RemoteAccessActive) {
     foreach ($listenAddr in $script:ListenAddresses) {
         Write-Host "  http://${listenAddr}:$Port/"
