@@ -1447,7 +1447,7 @@ function detailCards(data) {
   cards.push(`<div class="mon-card"><h3>システム</h3>${kvTable([
     ["メーカー / モデル", [sys.manufacturer, sys.model].filter(Boolean).join(" ") || null],
     ["マザーボード", [sys.motherboardManufacturer, sys.motherboard].filter(Boolean).join(" ") || null],
-    ["BIOS", [sys.biosManufacturer, sys.biosVersion, sys.biosDate].filter(Boolean).join(" ") || null],
+    ["BIOS", [sys.biosManufacturer, sys.biosVersion, fmtDateTime(sys.biosDate)].filter(Boolean).join(" ") || null],
     ["OS", [(data.os || {}).caption, (data.os || {}).build ? "build " + data.os.build : null,
       (data.os || {}).architecture].filter(Boolean).join(" ・ ") || null],
     ["インストール日", fmtDateTime(sys.installDate)], ["最終起動", fmtDateTime(sys.lastBoot)],
@@ -1738,8 +1738,10 @@ async function pollMonitor(force) {
       if (monitorData.timestamp && monitorData.timestamp === monRenderedTs && !force && !wasOffline) {
         /* 同じスナップショット: 再描画も履歴追加もせず、鮮度だけ更新する */
         const age = monitorData.agent && monitorData.agent.snapshotAgeMs;
-        $("#monitorStatusText").textContent = "ローカルエージェントと接続中 ・ " + monitorUrl +
-          (age != null ? " ・ データ鮮度 " + Math.round(age) + "ms" : "");
+        $("#monitorStatusText").textContent = age != null && age > 5000
+          ? "データ収集中です（" + (age / 1000).toFixed(0) + "秒前の表示）・ " + monitorUrl
+          : "ローカルエージェントと接続中 ・ " + monitorUrl +
+            (age != null ? " ・ データ鮮度 " + Math.round(age) + "ms" : "");
       } else if (!focused || wasOffline || force) {
         renderMonitor(monitorData, "online");
         monRenderedTs = monitorData.timestamp || null;

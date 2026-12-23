@@ -4,7 +4,9 @@
 
 ブラウザだけではCPU・GPU・ストレージなどの詳細は取得できないため、PC上で小さなエージェントを動かし、スタートページが `http://127.0.0.1:17321/api/metrics` を定期的に読みに行く仕組みになっています（表示側の更新間隔はスタートページで選択できます）。
 
-収集はエージェント内の**背景スレッド**が既定で約0.5秒ごとに継続して行い、APIは最新の収集結果（スナップショット）を即座に返します。収集に数秒かかる回があっても、APIの応答が待たされることはありません。
+収集はエージェント内の**背景スレッド**が既定で約0.5秒ごとに継続して行い、APIは最新の収集結果（スナップショット）を即座に返します。
+
+v1.5.0からは、重い項目（smartctl、ストレージ構成、イベントログ、システム構成、プロセス一覧、GPUなどキャッシュ対象のすべて）を収集周期から完全に外し、**別の背景スレッド2本**が裏で更新する方式（stale-while-revalidate）になりました。収集周期では前回取得できた値をそのまま返し、期限切れの項目は裏で更新します。そのため、smartctlがUSBドライブで固まるような回があっても、スナップショットの更新（鮮度）が止まることはありません。起動直後の最初の数秒は、一部の詳細項目がnullのまま先に表示され、裏の取得が終わり次第埋まっていきます。
 
 ## 導入手順
 
@@ -71,7 +73,7 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 
 どちらも必須ではなく、無い場合は該当項目がnullになるだけで警告も出ません。
 
-- **smartmontools（SMART生属性）**：[smartmontools](https://www.smartmontools.org/) を導入し、`smartctl.exe` がPATHにあるか `C:\Program Files\smartmontools\bin` にあれば、60秒ごとに各ディスクのSMART属性テーブル（ATA）／NVMeヘルス情報（温度・消耗率・電源投入時間・メディアエラー等）を `disks[].smart` に返します。管理者権限が無いと取得できない場合があります。
+- **smartmontools（SMART生属性）**：[smartmontools](https://www.smartmontools.org/) を導入し、`smartctl.exe` がPATHにあるか `C:\Program Files\smartmontools\bin` にあれば、60秒ごとに各ディスクのSMART属性テーブル（ATA）／NVMeヘルス情報（温度・消耗率・電源投入時間・メディアエラー等）を `disks[].smart` に返します。1台あたりのタイムアウトは3秒で、取得に失敗した台（SMARTに応答しないUSBケース等）は10分間再試行を抑制し、前回取得できた属性を表示し続けます。管理者権限が無いと取得できない場合があります。
 - **LibreHardwareMonitor（CPU温度・ファン・電圧など）**：[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) を起動し、Options → Remote Web Server を有効化（ポート8085）すると、`http://127.0.0.1:8085/data.json` から温度・ファン回転数・電圧・電力などのセンサーを `sensors` に平坦化して返します。エージェントは2秒キャッシュ・短いタイムアウトで読みに行きます。起動していない間は再試行を10秒間隔に落とすため負荷はほぼありません（起動してから表示まで最大10秒ほどかかる場合があります）。
 
 取得できないもの：
@@ -86,7 +88,7 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 
 - 収集は背景スレッドで既定約0.5秒ごと（`-IntervalMs` で変更可）に行われ、`/api/metrics` は最新スナップショットを即返します。1回の収集が目標周期を超えた場合は、待たずに次の収集へ進みます。
 - 起動直後、最初のスナップショットができる前は、`/api/metrics` は **503**（`{"error":"warming_up",...}`）を返します。`/api/health` はこの間も `ok` を返し、`snapshotReady` で準備状態が分かります。
-- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）です。
+- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）、`agent.asyncRefreshMs` / `agent.asyncRefreshKey` は裏で最後に完了した重い項目の更新にかかった時間と項目名、`agent.asyncPendingCount` は更新待ち・更新中の項目数です（v1.5.0〜）。`/api/health` にも同じ非同期更新の状態が入ります。
 - 背景収集でエラーが起きた場合は前回のスナップショットを返し続け、理由が `agent.warnings` の先頭に入ります。収集スレッド自体が死んだ場合は自動で再起動を試み、それでも開始できない場合は同期収集モード（応答は遅くなりますが表示は継続）に切り替わります。
 
 ## 収集間隔の変更（v1.3.0〜）
@@ -142,13 +144,13 @@ netsh http add urlacl url=http://127.0.0.1:17321/ user=$env:USERNAME
 
 収集は背景スレッドで既定約0.5秒ごとに行われますが、1回の収集自体に時間がかかる環境では、スナップショットの更新間隔がその分だけ長くなります（API応答自体は即返ります）。鮮度は画面の更新時刻や `agent.snapshotAgeMs`、収集1回の所要時間は `agent.collectionMs` で確認できます。`collectionMs` が設定した周期（`agent.intervalMs`）を常に上回っている場合は、周期を短くしてもそれ以上は速くなりません。
 
-項目ごとのキャッシュは、ディスク構成・ネットワーク構成・システム情報・ビデオコントローラー・ストレージ信頼性情報・SMART 60秒、GPU約1秒、プロセス・TCP接続数・システムカウンター約2秒、センサー約2秒（LibreHardwareMonitor未起動時は10秒間隔で再試行）、ネットワーク累計5秒、ページファイル10秒、CPU実効クロック5秒です。ゲートウェイへのPingは5秒に1回で、応答がない環境ではその回の収集だけ最大0.8秒ほど長くなることがあります。
+項目ごとの更新間隔は、ディスク構成・ネットワーク構成・システム情報・ビデオコントローラー・ストレージ信頼性情報・SMART 60秒、GPU約1秒、プロセス・TCP接続数・システムカウンター約2秒、センサー約2秒（LibreHardwareMonitor未起動時は10秒間隔で再試行）、ネットワーク累計・ゲートウェイPing・CPU実効クロック5秒、ページファイル10秒です。これらはすべて裏のスレッドで更新されるため、期限切れの回でも収集周期は止まらず、前回値が表示され続けます（表示が最大で更新間隔＋取得時間ぶん古くなる代わりに、鮮度が安定します）。
 
-v1.4.0では、CIMクエリのセッション再利用と必要プロパティだけの取得で収集自体も高速化しています。どのセクションが重いかは `agent.collectionBreakdown` で確認できます。
+収集周期の中で毎回取得するのは、CPU使用率・メモリ・ネットワーク速度・ディスク速度／レイテンシのパフォーマンスカウンター5件とJSON化だけです。`agent.collectionMs` は通常数百ms以下に収まる想定で、どのセクションが重いかは `agent.collectionBreakdown`、裏の更新で重い項目は `agent.asyncRefreshMs` / `agent.asyncRefreshKey` で確認できます。
 
 ### ディスクのモデル名・容量が出ない
 
-v1.4.0で、ストレージ系コマンド（Get-Disk等）が失敗・0件の場合でも `Win32_DiskDrive` / `Win32_LogicalDisk` でモデル名・容量・空き容量を代替表示し、空の結果は3秒で再試行するようになりました。それでも出ない場合は、`agent.warnings` に `Get-Disk:` 等の理由が入っているはずですので、その内容を確認してください。
+v1.4.0で、ストレージ系コマンド（Get-Disk等）が失敗・0件の場合でも `Win32_DiskDrive` / `Win32_LogicalDisk` でモデル名・容量・空き容量を代替表示し、空の結果は3秒で再試行するようになりました。v1.5.0ではさらに、パーティションのAccessPathsからのドライブ文字取得と、パフォーマンスカウンターのインスタンス名（例：`3 E:`）から文字・ディスク番号を読み取り、文字ベースで `Win32_LogicalDisk`、番号ベースで `Win32_DiskDrive` から不足項目を補完するようになったため、対応付けに失敗したドライブだけが空白になることはほぼありません。それでも出ない場合は、`agent.warnings` に `Get-Disk:` 等の理由が入っているはずですので、その内容を確認してください。
 
 ### 起動直後に未接続表示になる
 
