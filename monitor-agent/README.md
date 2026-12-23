@@ -72,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 どちらも必須ではなく、無い場合は該当項目がnullになるだけで警告も出ません。
 
 - **smartmontools（SMART生属性）**：[smartmontools](https://www.smartmontools.org/) を導入し、`smartctl.exe` がPATHにあるか `C:\Program Files\smartmontools\bin` にあれば、60秒ごとに各ディスクのSMART属性テーブル（ATA）／NVMeヘルス情報（温度・消耗率・電源投入時間・メディアエラー等）を `disks[].smart` に返します。管理者権限が無いと取得できない場合があります。
-- **LibreHardwareMonitor（CPU温度・ファン・電圧など）**：[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) を起動し、Options → Remote Web Server を有効化（ポート8085）すると、`http://127.0.0.1:8085/data.json` から温度・ファン回転数・電圧・電力などのセンサーを `sensors` に平坦化して返します。エージェントは2秒キャッシュ・短いタイムアウトで読みに行くため、起動していない場合の負荷はほぼありません。
+- **LibreHardwareMonitor（CPU温度・ファン・電圧など）**：[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) を起動し、Options → Remote Web Server を有効化（ポート8085）すると、`http://127.0.0.1:8085/data.json` から温度・ファン回転数・電圧・電力などのセンサーを `sensors` に平坦化して返します。エージェントは2秒キャッシュ・短いタイムアウトで読みに行きます。起動していない間は再試行を10秒間隔に落とすため負荷はほぼありません（起動してから表示まで最大10秒ほどかかる場合があります）。
 
 取得できないもの：
 
@@ -86,7 +86,7 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 
 - 収集は背景スレッドで既定約0.5秒ごと（`-IntervalMs` で変更可）に行われ、`/api/metrics` は最新スナップショットを即返します。1回の収集が目標周期を超えた場合は、待たずに次の収集へ進みます。
 - 起動直後、最初のスナップショットができる前は、`/api/metrics` は **503**（`{"error":"warming_up",...}`）を返します。`/api/health` はこの間も `ok` を返し、`snapshotReady` で準備状態が分かります。
-- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期です。
+- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）です。
 - 背景収集でエラーが起きた場合は前回のスナップショットを返し続け、理由が `agent.warnings` の先頭に入ります。収集スレッド自体が死んだ場合は自動で再起動を試み、それでも開始できない場合は同期収集モード（応答は遅くなりますが表示は継続）に切り替わります。
 
 ## 収集間隔の変更（v1.3.0〜）
@@ -142,7 +142,13 @@ netsh http add urlacl url=http://127.0.0.1:17321/ user=$env:USERNAME
 
 収集は背景スレッドで既定約0.5秒ごとに行われますが、1回の収集自体に時間がかかる環境では、スナップショットの更新間隔がその分だけ長くなります（API応答自体は即返ります）。鮮度は画面の更新時刻や `agent.snapshotAgeMs`、収集1回の所要時間は `agent.collectionMs` で確認できます。`collectionMs` が設定した周期（`agent.intervalMs`）を常に上回っている場合は、周期を短くしてもそれ以上は速くなりません。
 
-項目ごとのキャッシュは、ディスク構成・ネットワーク構成など20秒、システム情報・ビデオコントローラー60秒、ストレージ信頼性情報・SMART 60秒、GPU約1秒、プロセス・TCP接続数・センサー約2秒、ネットワーク累計5秒、ページファイル10秒、CPU実効クロック2秒です。ゲートウェイへのPingは5秒に1回で、応答がない環境ではその回の収集だけ最大0.8秒ほど長くなることがあります。
+項目ごとのキャッシュは、ディスク構成・ネットワーク構成・システム情報・ビデオコントローラー・ストレージ信頼性情報・SMART 60秒、GPU約1秒、プロセス・TCP接続数・システムカウンター約2秒、センサー約2秒（LibreHardwareMonitor未起動時は10秒間隔で再試行）、ネットワーク累計5秒、ページファイル10秒、CPU実効クロック5秒です。ゲートウェイへのPingは5秒に1回で、応答がない環境ではその回の収集だけ最大0.8秒ほど長くなることがあります。
+
+v1.4.0では、CIMクエリのセッション再利用と必要プロパティだけの取得で収集自体も高速化しています。どのセクションが重いかは `agent.collectionBreakdown` で確認できます。
+
+### ディスクのモデル名・容量が出ない
+
+v1.4.0で、ストレージ系コマンド（Get-Disk等）が失敗・0件の場合でも `Win32_DiskDrive` / `Win32_LogicalDisk` でモデル名・容量・空き容量を代替表示し、空の結果は3秒で再試行するようになりました。それでも出ない場合は、`agent.warnings` に `Get-Disk:` 等の理由が入っているはずですので、その内容を確認してください。
 
 ### 起動直後に未接続表示になる
 

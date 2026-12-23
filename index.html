@@ -1100,6 +1100,7 @@ let monitorLastOk = 0, monitorFailures = 0;
 let monitorIntervalMs = [250, 500, 1000, 2000].includes(Number(store.get("aoi-monitor-interval", 500)))
   ? Number(store.get("aoi-monitor-interval", 500)) : 500;
 let monDetailHtml = "", monDetailAt = 0, monDetailKey = "";
+let monRenderedTs = null;
 const monHist = { cpu: [], mem: [], gpu: [], net: [] };
 const monOpenDetails = new Set();
 
@@ -1328,8 +1329,8 @@ function diskCard(d) {
         ${d.temperatureC != null ? `<span class="dbadge ${d.temperatureC >= 60 ? "warn" : ""}">${d.temperatureC}°C</span>` : ""}
       </span>
     </div>
-    <div class="cap"><span>使用 ${fmtBytes(num(d.sizeBytes, 0) - num(d.freeBytes, 0))} / ${fmtBytes(d.sizeBytes)}</span>
-      <span>空き ${fmtBytes(d.freeBytes)}${freePct != null ? "（" + freePct.toFixed(1) + "%）" : ""}</span></div>
+    <div class="cap"><span>使用 ${d.sizeBytes ? fmtBytes(num(d.sizeBytes, 0) - num(d.freeBytes, 0)) + " / " + fmtBytes(d.sizeBytes) : "—"}</span>
+      <span>空き ${d.freeBytes != null ? fmtBytes(d.freeBytes) + (freePct != null ? "（" + freePct.toFixed(1) + "%）" : "") : "—"}</span></div>
     ${mbar(d.usedPercent, 85, 95)}
     <div class="dgrid">
       <div><b>${fmtPct(d.activePercent)}</b><span>アクティブ時間</span></div>
@@ -1363,6 +1364,11 @@ function kvTable(rows) {
   if (!r.length) return '<div class="ksub">取得できませんでした。</div>';
   return `<table>${r.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</table>`;
 }
+const fmtDateTime = (v) => {
+  if (!v) return null;
+  const d = new Date(v);
+  return isNaN(d) ? v : d.toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+};
 const fmtNum = (v) => v == null ? null : Number(v).toLocaleString();
 const fmtPerSec = (v) => v == null ? null : Number(v).toLocaleString() + " /秒";
 
@@ -1444,7 +1450,7 @@ function detailCards(data) {
     ["BIOS", [sys.biosManufacturer, sys.biosVersion, sys.biosDate].filter(Boolean).join(" ") || null],
     ["OS", [(data.os || {}).caption, (data.os || {}).build ? "build " + data.os.build : null,
       (data.os || {}).architecture].filter(Boolean).join(" ・ ") || null],
-    ["インストール日", sys.installDate], ["最終起動", sys.lastBoot],
+    ["インストール日", fmtDateTime(sys.installDate)], ["最終起動", fmtDateTime(sys.lastBoot)],
     ["稼働時間", fmtUptime(data.uptimeSec)],
     ...(sys.displays || []).map((d, i) => ["ディスプレイ" + (i + 1),
       [d.name, d.width && d.height ? d.width + "×" + d.height : null,
@@ -1499,7 +1505,7 @@ function zukanCard(data) {
     ["ブートモード", sys.bootMode],
     ["セキュアブート", sys.secureBoot == null ? null : sys.secureBoot ? "有効" : "無効"],
     ["TPM", sys.tpmPresent == null ? null : sys.tpmPresent ? "あり" : "なし"],
-    ["タイムゾーン", sys.timeZone], ["ロケール", sys.locale],
+    ["タイムゾーン", sys.timeZone], ["ロケール", sys.locale === "0411" ? "ja-JP (0411)" : sys.locale],
     ["GPU VBIOS", gpu.vbiosVersion], ["GPU シリアル（末尾）", gpu.serialMasked],
     ["GPU Compute Capability", gpu.computeCapability],
     ...(mem.dimms || []).map((d, i) => ["DIMM" + (i + 1) + " シリアル（末尾）/ 形状",
@@ -1519,6 +1525,9 @@ function zukanCard(data) {
     ["エージェント", agent.version ? "v" + agent.version + " ・ ポート " + (agent.port ?? "?") +
       (agent.collectionMs != null ? " ・ 収集 " + Math.round(agent.collectionMs) + "ms" : "") +
       (agent.snapshotAgeMs != null ? " ・ 鮮度 " + Math.round(agent.snapshotAgeMs) + "ms" : "") : null],
+    ["収集の内訳", agent.collectionBreakdown
+      ? Object.entries(agent.collectionBreakdown).filter(([, v]) => v != null)
+          .map(([k, v]) => k.replace(/Ms$/, "") + " " + Math.round(v) + "ms").join(" ・ ") || null : null],
     ["ホスト名", data.hostname]
   ];
   return `<div class="mon-card"><h3>${rpg() ? "📖 誰得図鑑" : "詳細図鑑（誰得情報）"}</h3>${kvTable(rows)}</div>`;
@@ -1560,7 +1569,8 @@ function renderMonitor(data, mode) {
         ・ ${esc((data.os && data.os.caption) || "")}</span>
       <span class="spacer"></span>
       <span class="sub">${new Date(data.timestamp || Date.now()).toLocaleTimeString("ja-JP")} 更新
-        ${data.agent && data.agent.collectionMs != null ? "・ 取得 " + Math.round(data.agent.collectionMs) + "ms" : ""}</span>
+        ${data.agent && data.agent.collectionMs != null ? "・ 取得 " + Math.round(data.agent.collectionMs) + "ms" : ""}
+        ${data.agent && data.agent.snapshotAgeMs != null ? "・ 鮮度 " + Math.round(data.agent.snapshotAgeMs) + "ms" : ""}</span>
     </div>
     <div class="kpis">
       <div class="kpi">
@@ -1701,7 +1711,7 @@ async function pollMonitor(force) {
   if (monitorFetching) return;
   if (monitorDemo) {
     monitorData = demoData(); monitorOnline = true;
-    if (monitorOpen) renderMonitor(monitorData, "demo");
+    if (monitorOpen) { renderMonitor(monitorData, "demo"); monRenderedTs = monitorData.timestamp; }
     return;
   }
   monitorFetching = true;
@@ -1725,7 +1735,15 @@ async function pollMonitor(force) {
     monitorFailures = 0;
     if (monitorOpen) {
       const focused = document.activeElement && document.activeElement.id === "monitorUrlInput";
-      if (!focused || wasOffline || force) renderMonitor(monitorData, "online");
+      if (monitorData.timestamp && monitorData.timestamp === monRenderedTs && !force && !wasOffline) {
+        /* 同じスナップショット: 再描画も履歴追加もせず、鮮度だけ更新する */
+        const age = monitorData.agent && monitorData.agent.snapshotAgeMs;
+        $("#monitorStatusText").textContent = "ローカルエージェントと接続中 ・ " + monitorUrl +
+          (age != null ? " ・ データ鮮度 " + Math.round(age) + "ms" : "");
+      } else if (!focused || wasOffline || force) {
+        renderMonitor(monitorData, "online");
+        monRenderedTs = monitorData.timestamp || null;
+      }
     } else {
       /* トレイ表示だけ更新 */
       const cpu = monitorData.cpu || {}, mem = monitorData.memory || {};
@@ -1759,7 +1777,7 @@ function openMonitor() {
   monitorOpen = true;
   monWin.classList.add("open");
   $("#taskMonitor").classList.add("active");
-  if (monitorData && monitorOnline) renderMonitor(monitorData, monitorDemo ? "demo" : "online");
+  if (monitorData && monitorOnline) { renderMonitor(monitorData, monitorDemo ? "demo" : "online"); monRenderedTs = monitorData.timestamp || null; }
   pollMonitor(true);
 }
 function closeMonitor() {

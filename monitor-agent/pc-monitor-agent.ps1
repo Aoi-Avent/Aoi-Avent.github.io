@@ -23,7 +23,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.3.0"
+$AgentVersion = "1.4.0"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -72,7 +72,13 @@ function Get-CachedValue {
     param(
         [string]$Key,
         [double]$Seconds,
-        [scriptblock]$Producer
+        [scriptblock]$Producer,
+        # When the produced data matches this predicate, cache it for
+        # $AlternateSeconds instead of $Seconds. Used to retry empty
+        # results quickly (disk-static) or to back off optional
+        # integrations that are not running (LibreHardwareMonitor).
+        [scriptblock]$AlternateWhen = $null,
+        [double]$AlternateSeconds = 0
     )
     $now = Get-Date
     if ($script:Cache.ContainsKey($Key)) {
@@ -96,9 +102,15 @@ function Get-CachedValue {
     for ($i = $warningCountBefore; $i -lt $script:Warnings.Count; $i++) {
         [void]$newWarnings.Add($script:Warnings[$i])
     }
+    $effectiveSeconds = $Seconds
+    if ($AlternateWhen -and $AlternateSeconds -gt 0) {
+        try {
+            if (& $AlternateWhen $data) { $effectiveSeconds = $AlternateSeconds }
+        } catch { }
+    }
     $script:Cache[$Key] = @{
         Data     = $data
-        Expires  = $now.AddSeconds($Seconds)
+        Expires  = $now.AddSeconds($effectiveSeconds)
         Warnings = @($newWarnings.ToArray())
     }
     return $data
@@ -217,6 +229,48 @@ function Invoke-ProcessCapture {
     }
 }
 
+$script:CimSession = $null
+$script:CimSessionBroken = $false
+
+function Get-CimInstances {
+    # All CIM queries go through here so that:
+    #  - one CimSession is reused instead of reconnecting per query
+    #    (session setup is a large part of Get-CimInstance cost), and
+    #  - callers can limit marshalled properties with -Property.
+    # If the session itself fails, fall back to session-less queries
+    # permanently; genuine class/query errors still propagate.
+    param(
+        [Parameter(Mandatory = $true)][string]$ClassName,
+        [string]$Namespace,
+        [string[]]$Property,
+        [string]$Filter
+    )
+    $queryParams = @{ ClassName = $ClassName; ErrorAction = "Stop" }
+    if ($Namespace) { $queryParams.Namespace = $Namespace }
+    if ($Property -and $Property.Count -gt 0) { $queryParams.Property = $Property }
+    if ($Filter) { $queryParams.Filter = $Filter }
+    if (-not $script:CimSessionBroken) {
+        try {
+            if (-not $script:CimSession) {
+                $script:CimSession = New-CimSession -ErrorAction Stop
+            }
+            return @(Get-CimInstance @queryParams -CimSession $script:CimSession)
+        } catch {
+            # Retry once without a session. If that succeeds, the
+            # session was the problem; if it also fails, surface the
+            # real query error to the caller.
+            $result = @(Get-CimInstance @queryParams)
+            $script:CimSessionBroken = $true
+            if ($script:CimSession) {
+                try { Remove-CimSession $script:CimSession -ErrorAction SilentlyContinue } catch { }
+                $script:CimSession = $null
+            }
+            return $result
+        }
+    }
+    return @(Get-CimInstance @queryParams)
+}
+
 function Get-NormalizedName {
     param([string]$Name)
     if ([string]::IsNullOrEmpty($Name)) { return "" }
@@ -229,12 +283,12 @@ function Get-NormalizedName {
 
 function Get-SystemInfo {
     return Get-CachedValue -Key "system" -Seconds 300 -Producer {
-        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop |
+        $os = Get-CimInstances -ClassName Win32_OperatingSystem -Property @("Caption","Version","BuildNumber","OSArchitecture","LastBootUpTime","TotalVisibleMemorySize","FreePhysicalMemory","InstallDate","Locale","OSLanguage") |
             Select-Object -First 1
-        $processors = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
+        $processors = @(Get-CimInstances -ClassName Win32_Processor -Property @("NumberOfCores","NumberOfLogicalProcessors","Name","MaxClockSpeed","CurrentClockSpeed","L2CacheSize","L3CacheSize","SocketDesignation","Manufacturer","VirtualizationFirmwareEnabled","Description","Family","Stepping","Architecture","DataWidth","AddressWidth"))
         $computer = $null
         try {
-            $computer = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop |
+            $computer = Get-CimInstances -ClassName Win32_ComputerSystem -Property @("NumberOfLogicalProcessors","HypervisorPresent","Manufacturer","Model") |
                 Select-Object -First 1
         } catch {
             Add-AgentWarning ("Win32_ComputerSystem: {0}" -f $_.Exception.Message)
@@ -260,23 +314,23 @@ function Get-SystemInfo {
         # Static "maniac" detail (motherboard / BIOS / displays / locale).
         $baseBoard = $null
         try {
-            $baseBoard = Get-CimInstance Win32_BaseBoard -ErrorAction Stop |
+            $baseBoard = Get-CimInstances -ClassName Win32_BaseBoard -Property @("Product","Manufacturer","SerialNumber") |
                 Select-Object -First 1
         } catch { }
         $bios = $null
         try {
-            $bios = Get-CimInstance Win32_BIOS -ErrorAction Stop |
+            $bios = Get-CimInstances -ClassName Win32_BIOS -Property @("Manufacturer","SMBIOSBIOSVersion","ReleaseDate") |
                 Select-Object -First 1
         } catch { }
         $timeZone = $null
         try {
-            $tz = Get-CimInstance Win32_TimeZone -ErrorAction Stop |
+            $tz = Get-CimInstances -ClassName Win32_TimeZone -Property @("Caption") |
                 Select-Object -First 1
             if ($tz) { $timeZone = ConvertTo-TextOrNull $tz.Caption }
         } catch { }
         $displays = New-Object System.Collections.ArrayList
         try {
-            foreach ($controller in @(Get-CimInstance Win32_VideoController -ErrorAction Stop)) {
+            foreach ($controller in @(Get-CimInstances -ClassName Win32_VideoController -Property @("Name","CurrentHorizontalResolution","CurrentVerticalResolution","CurrentRefreshRate"))) {
                 if ($null -eq $controller.CurrentHorizontalResolution) { continue }
                 [void]$displays.Add([ordered]@{
                     name      = ConvertTo-TextOrNull $controller.Name
@@ -371,8 +425,12 @@ function Get-SystemDetails {
     $usbResult = Get-CachedValue -Key "usb-devices" -Seconds 120 -Producer {
         $count = $null
         try {
-            $count = @(Get-CimInstance Win32_PnPEntity -ErrorAction Stop |
-                Where-Object { $_.PNPClass -eq "USB" }).Count
+            try {
+                $count = @(Get-CimInstances -ClassName Win32_PnPEntity -Property @("PNPClass") -Filter "PNPClass = 'USB'").Count
+            } catch {
+                $count = @(Get-CimInstances -ClassName Win32_PnPEntity -Property @("PNPClass") |
+                    Where-Object { $_.PNPClass -eq "USB" }).Count
+            }
         } catch {
             Add-AgentWarning ("USBデバイス数: {0}" -f $_.Exception.Message)
         }
@@ -451,7 +509,7 @@ function Get-CpuMetrics {
     $interruptPercent = $null; $dpcPercent = $null
     $perCore = New-Object System.Collections.ArrayList
     try {
-        $instances = @(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -ErrorAction Stop)
+        $instances = @(Get-CimInstances -ClassName Win32_PerfFormattedData_PerfOS_Processor -Property @("Name","PercentProcessorTime","PercentUserTime","PercentPrivilegedTime","PercentInterruptTime","PercentDPCTime"))
         $coreRows = New-Object System.Collections.ArrayList
         foreach ($instance in $instances) {
             if ($instance.Name -eq "_Total") {
@@ -482,26 +540,44 @@ function Get-CpuMetrics {
     $threadCount = $null
     $contextSwitches = $null
     $systemCalls = $null
-    try {
-        $system = Get-CimInstance Win32_PerfFormattedData_PerfOS_System -ErrorAction Stop |
-            Select-Object -First 1
-        $queueLength = ConvertTo-IntOrNull $system.ProcessorQueueLength
-        $processCount = ConvertTo-IntOrNull $system.Processes
-        $threadCount = ConvertTo-IntOrNull $system.Threads
-        $contextSwitches = Get-RoundedOrNull (ConvertTo-DoubleOrNull $system.ContextSwitchesPersec) 0
-        $systemCalls = Get-RoundedOrNull (ConvertTo-DoubleOrNull $system.SystemCallsPersec) 0
-    } catch {
-        Add-AgentWarning ("システムカウンター: {0}" -f $_.Exception.Message)
+    # PerfOS_System changes slowly enough for a 2-second cache; this
+    # removes one CIM query from most collection cycles.
+    $systemResult = Get-CachedValue -Key "perfos-system" -Seconds 2 -Producer {
+        $values = @{
+            QueueLength = $null; Processes = $null; Threads = $null
+            ContextSwitches = $null; SystemCalls = $null
+        }
+        try {
+            $system = Get-CimInstances -ClassName Win32_PerfFormattedData_PerfOS_System -Property @("ProcessorQueueLength","Processes","Threads","ContextSwitchesPersec","SystemCallsPersec") |
+                Select-Object -First 1
+            if ($system) {
+                $values.QueueLength = ConvertTo-IntOrNull $system.ProcessorQueueLength
+                $values.Processes = ConvertTo-IntOrNull $system.Processes
+                $values.Threads = ConvertTo-IntOrNull $system.Threads
+                $values.ContextSwitches = Get-RoundedOrNull (ConvertTo-DoubleOrNull $system.ContextSwitchesPersec) 0
+                $values.SystemCalls = Get-RoundedOrNull (ConvertTo-DoubleOrNull $system.SystemCallsPersec) 0
+            }
+        } catch {
+            Add-AgentWarning ("システムカウンター: {0}" -f $_.Exception.Message)
+        }
+        return $values
+    }
+    if ($systemResult) {
+        $queueLength = $systemResult.QueueLength
+        $processCount = $systemResult.Processes
+        $threadCount = $systemResult.Threads
+        $contextSwitches = $systemResult.ContextSwitches
+        $systemCalls = $systemResult.SystemCalls
     }
 
     # Effective clock from Processor Information performance percentage.
-    # Cached for 2 seconds: this counter class is comparatively slow and
+    # Cached for 5 seconds: this counter class is comparatively slow and
     # the clock does not need sub-second freshness.
-    $clockResult = Get-CachedValue -Key "cpu-clock" -Seconds 2 -Producer {
+    $clockResult = Get-CachedValue -Key "cpu-clock" -Seconds 5 -Producer {
         $value = $null
         if ($SystemInfo -and $SystemInfo.MaxClockMHz) {
         try {
-            $infoInstances = @(Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -ErrorAction Stop)
+            $infoInstances = @(Get-CimInstances -ClassName Win32_PerfFormattedData_Counters_ProcessorInformation -Property @("Name","PercentProcessorPerformance"))
             $totalInfo = $infoInstances | Where-Object { $_.Name -eq "_Total" } |
                 Select-Object -First 1
             if (-not $totalInfo) {
@@ -561,7 +637,7 @@ function Get-MemoryMetrics {
     $standbyCacheBytes = $null; $modifiedPageListBytes = $null
     $freeZeroPageListBytes = $null
     try {
-        $memory = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop |
+        $memory = Get-CimInstances -ClassName Win32_PerfFormattedData_PerfOS_Memory -Property @("AvailableBytes","CommittedBytes","CommitLimit","CacheBytes","PageFaultsPersec","PagesPersec","PoolPagedBytes","PoolNonpagedBytes","StandbyCacheNormalPriorityBytes","StandbyCacheReserveBytes","StandbyCacheCoreBytes","ModifiedPageListBytes","FreeAndZeroPageListBytes") |
             Select-Object -First 1
         if ($null -ne $memory.AvailableBytes) {
             $freeBytes = [long]$memory.AvailableBytes
@@ -599,7 +675,7 @@ function Get-MemoryMetrics {
     $pageFileResult = Get-CachedValue -Key "page-files" -Seconds 10 -Producer {
         $list = New-Object System.Collections.ArrayList
         try {
-            foreach ($pageFile in @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop)) {
+            foreach ($pageFile in @(Get-CimInstances -ClassName Win32_PageFileUsage -Property @("Name","AllocatedBaseSize","CurrentUsage","PeakUsage"))) {
                 [void]$list.Add([ordered]@{
                     name        = ConvertTo-TextOrNull $pageFile.Name
                     allocatedMB = ConvertTo-LongOrNull $pageFile.AllocatedBaseSize
@@ -620,7 +696,7 @@ function Get-MemoryMetrics {
     $dimmResult = Get-CachedValue -Key "memory-dimms" -Seconds 300 -Producer {
         $list = New-Object System.Collections.ArrayList
         try {
-            foreach ($dimm in @(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop)) {
+            foreach ($dimm in @(Get-CimInstances -ClassName Win32_PhysicalMemory -Property @("ConfiguredClockSpeed","Speed","FormFactor","Capacity","Manufacturer","PartNumber","DeviceLocator","SerialNumber"))) {
                 $speed = ConvertTo-IntOrNull $dimm.ConfiguredClockSpeed
                 if ($null -eq $speed -or $speed -le 0) {
                     $speed = ConvertTo-IntOrNull $dimm.Speed
@@ -730,7 +806,7 @@ function Get-VideoControllers {
     return Get-CachedValue -Key "video-controllers" -Seconds 60 -Producer {
         $names = New-Object System.Collections.ArrayList
         try {
-            foreach ($controller in @(Get-CimInstance Win32_VideoController -ErrorAction Stop)) {
+            foreach ($controller in @(Get-CimInstances -ClassName Win32_VideoController -Property @("Name","CurrentHorizontalResolution","CurrentVerticalResolution","CurrentRefreshRate"))) {
                 $name = ConvertTo-TextOrNull $controller.Name
                 if ($name -and $name -notmatch "Microsoft Basic|Remote Display") {
                     [void]$names.Add($name)
@@ -865,7 +941,7 @@ function Get-GpuMetrics {
 
         # 2) Windows GPU Engine counters (usage only)
         try {
-            $engines = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop)
+            $engines = @(Get-CimInstances -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Property @("Name","UtilizationPercentage"))
             # phys index -> engtype -> summed utilization
             $byPhys = @{}
             foreach ($engine in $engines) {
@@ -958,7 +1034,7 @@ function Get-GpuMetrics {
 # ----------------------------------------------------------------- network
 
 function Get-NetworkStatic {
-    return Get-CachedValue -Key "network-static" -Seconds 20 -Producer {
+    return Get-CachedValue -Key "network-static" -Seconds 60 -Producer {
         $adapters = New-Object System.Collections.ArrayList
         try {
             $netAdapters = @(Get-NetAdapter -ErrorAction Stop | Where-Object {
@@ -1070,7 +1146,7 @@ function Get-NetworkMetrics {
     $formattedByKey = @{}
     $rawByKey = @{}
     try {
-        foreach ($instance in @(Get-CimInstance Win32_PerfFormattedData_Tcpip_NetworkInterface -ErrorAction Stop)) {
+        foreach ($instance in @(Get-CimInstances -ClassName Win32_PerfFormattedData_Tcpip_NetworkInterface -Property @("Name","BytesReceivedPersec","BytesSentPersec","PacketsReceivedPersec","PacketsSentPersec","PacketsReceivedErrors","PacketsOutboundErrors","PacketsReceivedDiscarded","PacketsOutboundDiscarded","CurrentBandwidth"))) {
             $formattedByKey[(Get-NormalizedName ([string]$instance.Name))] = $instance
         }
     } catch {
@@ -1082,7 +1158,7 @@ function Get-NetworkMetrics {
     $rawResult = Get-CachedValue -Key "network-raw-totals" -Seconds 5 -Producer {
         $map = @{}
         try {
-            foreach ($instance in @(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop)) {
+            foreach ($instance in @(Get-CimInstances -ClassName Win32_PerfRawData_Tcpip_NetworkInterface -Property @("Name","BytesReceivedPersec","BytesSentPersec"))) {
                 $map[(Get-NormalizedName ([string]$instance.Name))] = @{
                     RecvTotal = ConvertTo-LongOrNull $instance.BytesReceivedPersec
                     SentTotal = ConvertTo-LongOrNull $instance.BytesSentPersec
@@ -1161,8 +1237,9 @@ function Get-NetworkMetrics {
         $established = $null
         $listening = $null
         try {
-            $established = @(Get-NetTCPConnection -State Established -ErrorAction Stop).Count
-            $listening = @(Get-NetTCPConnection -State Listen -ErrorAction Stop).Count
+            $allConnections = @(Get-NetTCPConnection -ErrorAction Stop)
+            $established = @($allConnections | Where-Object { $_.State -eq "Established" }).Count
+            $listening = @($allConnections | Where-Object { $_.State -eq "Listen" }).Count
         } catch {
             Add-AgentWarning ("TCP接続数: {0}" -f $_.Exception.Message)
         }
@@ -1182,25 +1259,54 @@ function Get-NetworkMetrics {
 # ------------------------------------------------------------------- disks
 
 function Get-DiskStatic {
-    return Get-CachedValue -Key "disk-static" -Seconds 20 -Producer {
+    # Static disk identity/capacity. Every source is isolated: if the
+    # Storage cmdlets (Get-Disk/Get-Volume/Get-PhysicalDisk) fail or
+    # return nothing, Win32_DiskDrive + Win32_LogicalDisk still fill
+    # model/capacity/free space, and an empty result is retried after
+    # 3 seconds instead of being cached for the full period. (v1.2.0
+    # regression: one empty result blanked every disk card for 20s.)
+    return Get-CachedValue -Key "disk-static" -Seconds 60 `
+        -AlternateWhen { param($d) -not $d -or @($d.Disks).Count -eq 0 } `
+        -AlternateSeconds 3 -Producer {
         $disks = @()
         $partitions = @()
         $volumes = @()
         $physicalDisks = @()
+        $diskDrives = @()
+        $logicalDisks = @()
         try { $disks = @(Get-Disk -ErrorAction Stop) }
         catch { Add-AgentWarning ("Get-Disk: {0}" -f $_.Exception.Message) }
+        if ($disks.Count -eq 0) {
+            Add-AgentWarning "Get-Disk: ディスクが0件でした（Win32_DiskDriveで代替します）"
+        }
         try { $partitions = @(Get-Partition -ErrorAction Stop) }
         catch { Add-AgentWarning ("Get-Partition: {0}" -f $_.Exception.Message) }
         try { $volumes = @(Get-Volume -ErrorAction Stop) }
         catch { Add-AgentWarning ("Get-Volume: {0}" -f $_.Exception.Message) }
         try { $physicalDisks = @(Get-PhysicalDisk -ErrorAction Stop) }
         catch { Add-AgentWarning ("Get-PhysicalDisk: {0}" -f $_.Exception.Message) }
+        try {
+            $diskDrives = @(Get-CimInstances -ClassName Win32_DiskDrive -Property @("Index","InterfaceType","Model","Status","Size","FirmwareRevision","SerialNumber","MediaType"))
+        } catch {
+            Add-AgentWarning ("Win32_DiskDrive: {0}" -f $_.Exception.Message)
+        }
+        try {
+            $logicalDisks = @(Get-CimInstances -ClassName Win32_LogicalDisk -Property @("DeviceID","DriveType","Size","FreeSpace","FileSystem","VolumeName"))
+        } catch {
+            Add-AgentWarning ("Win32_LogicalDisk: {0}" -f $_.Exception.Message)
+        }
 
         $volumeByLetter = @{}
         foreach ($volume in $volumes) {
             $letter = [string]$volume.DriveLetter
             if ($letter -match "^[A-Za-z]$") {
                 $volumeByLetter[$letter.ToUpperInvariant()] = $volume
+            }
+        }
+        $logicalByLetter = @{}
+        foreach ($logical in $logicalDisks) {
+            if ([string]$logical.DeviceID -match "^([A-Za-z]):$") {
+                $logicalByLetter[$Matches[1].ToUpperInvariant()] = $logical
             }
         }
         $physicalById = @{}
@@ -1213,112 +1319,185 @@ function Get-DiskStatic {
                 $physicalByName[[string]$physical.FriendlyName] = $physical
             }
         }
-
-        $interfaceByIndex = @{}
-        try {
-            foreach ($drive in @(Get-CimInstance Win32_DiskDrive -ErrorAction Stop)) {
-                if ($null -ne $drive.Index) {
-                    $interfaceByIndex[[int]$drive.Index] =
-                        ConvertTo-TextOrNull $drive.InterfaceType
-                }
+        $driveByIndex = @{}
+        foreach ($drive in $diskDrives) {
+            if ($null -ne $drive.Index) {
+                $driveByIndex[[int]$drive.Index] = $drive
             }
-        } catch { }
+        }
+
+        # If the Storage stack returned nothing, synthesize disk entries
+        # from Win32_DiskDrive so identity/capacity still display.
+        if ($disks.Count -eq 0 -and $diskDrives.Count -gt 0) {
+            $synthesized = New-Object System.Collections.ArrayList
+            foreach ($drive in $diskDrives) {
+                if ($null -eq $drive.Index) { continue }
+                $status = ConvertTo-TextOrNull $drive.Status
+                [void]$synthesized.Add(@{
+                    Number            = [int]$drive.Index
+                    FriendlyName      = ConvertTo-TextOrNull $drive.Model
+                    BusType           = ConvertTo-TextOrNull $drive.InterfaceType
+                    HealthStatus      = $(if ($status -eq "OK") { "Healthy" } else { $status })
+                    OperationalStatus = $status
+                    Size              = ConvertTo-LongOrNull $drive.Size
+                    FirmwareVersion   = ConvertTo-TextOrNull $drive.FirmwareRevision
+                    SerialNumber      = $drive.SerialNumber
+                    PartitionStyle    = $null
+                    LogicalSectorSize = $null
+                    PhysicalSectorSize = $null
+                    AllocatedSize     = $null
+                })
+            }
+            $disks = @($synthesized.ToArray())
+        }
 
         $result = New-Object System.Collections.ArrayList
         foreach ($disk in @($disks | Sort-Object { [int]$_.Number })) {
-            $number = [int]$disk.Number
-            $letters = New-Object System.Collections.ArrayList
-            foreach ($partition in @($partitions | Where-Object { [int]$_.DiskNumber -eq $number })) {
-                $letter = [string]$partition.DriveLetter
-                if ($letter -match "^[A-Za-z]$") {
-                    $upper = $letter.ToUpperInvariant()
-                    if (-not $letters.Contains($upper)) { [void]$letters.Add($upper) }
+            $number = $null
+            try {
+                $number = [int]$disk.Number
+                $letters = New-Object System.Collections.ArrayList
+                foreach ($partition in @($partitions | Where-Object { [int]$_.DiskNumber -eq $number })) {
+                    $letter = [string]$partition.DriveLetter
+                    if ($letter -match "^[A-Za-z]$") {
+                        $upper = $letter.ToUpperInvariant()
+                        if (-not $letters.Contains($upper)) { [void]$letters.Add($upper) }
+                    }
                 }
-            }
 
-            $labels = New-Object System.Collections.ArrayList
-            $filesystems = New-Object System.Collections.ArrayList
-            $sizeBytes = $null
-            $freeBytes = $null
-            foreach ($letter in $letters) {
-                if (-not $volumeByLetter.ContainsKey($letter)) { continue }
-                $volume = $volumeByLetter[$letter]
-                $label = ConvertTo-TextOrNull $volume.FileSystemLabel
-                if ($label -and -not $labels.Contains($label)) { [void]$labels.Add($label) }
-                $filesystem = ConvertTo-TextOrNull $volume.FileSystem
-                if ($filesystem -and -not $filesystems.Contains($filesystem)) {
-                    [void]$filesystems.Add($filesystem)
+                $labels = New-Object System.Collections.ArrayList
+                $filesystems = New-Object System.Collections.ArrayList
+                $sizeBytes = $null
+                $freeBytes = $null
+                foreach ($letter in $letters) {
+                    if ($volumeByLetter.ContainsKey($letter)) {
+                        $volume = $volumeByLetter[$letter]
+                        $label = ConvertTo-TextOrNull $volume.FileSystemLabel
+                        if ($label -and -not $labels.Contains($label)) { [void]$labels.Add($label) }
+                        $filesystem = ConvertTo-TextOrNull $volume.FileSystem
+                        if ($filesystem -and -not $filesystems.Contains($filesystem)) {
+                            [void]$filesystems.Add($filesystem)
+                        }
+                        if ($null -ne $volume.Size) {
+                            if ($null -eq $sizeBytes) { $sizeBytes = [long]0 }
+                            $sizeBytes += [long]$volume.Size
+                        }
+                        if ($null -ne $volume.SizeRemaining) {
+                            if ($null -eq $freeBytes) { $freeBytes = [long]0 }
+                            $freeBytes += [long]$volume.SizeRemaining
+                        }
+                    } elseif ($logicalByLetter.ContainsKey($letter)) {
+                        # Get-Volume unavailable: Win32_LogicalDisk fallback.
+                        $logical = $logicalByLetter[$letter]
+                        $label = ConvertTo-TextOrNull $logical.VolumeName
+                        if ($label -and -not $labels.Contains($label)) { [void]$labels.Add($label) }
+                        $filesystem = ConvertTo-TextOrNull $logical.FileSystem
+                        if ($filesystem -and -not $filesystems.Contains($filesystem)) {
+                            [void]$filesystems.Add($filesystem)
+                        }
+                        if ($null -ne $logical.Size) {
+                            if ($null -eq $sizeBytes) { $sizeBytes = [long]0 }
+                            $sizeBytes += [long]$logical.Size
+                        }
+                        if ($null -ne $logical.FreeSpace) {
+                            if ($null -eq $freeBytes) { $freeBytes = [long]0 }
+                            $freeBytes += [long]$logical.FreeSpace
+                        }
+                    }
                 }
-                if ($null -ne $volume.Size) {
-                    if ($null -eq $sizeBytes) { $sizeBytes = [long]0 }
-                    $sizeBytes += [long]$volume.Size
+                if ($null -eq $sizeBytes) {
+                    $sizeBytes = ConvertTo-LongOrNull $disk.Size
                 }
-                if ($null -ne $volume.SizeRemaining) {
-                    if ($null -eq $freeBytes) { $freeBytes = [long]0 }
-                    $freeBytes += [long]$volume.SizeRemaining
-                }
-            }
-            if ($null -eq $sizeBytes) {
-                $sizeBytes = ConvertTo-LongOrNull $disk.Size
-            }
 
-            $physical = $null
-            if ($physicalById.ContainsKey([string]$number)) {
-                $physical = $physicalById[[string]$number]
-            } elseif ($disk.FriendlyName -and $physicalByName.ContainsKey([string]$disk.FriendlyName)) {
-                $physical = $physicalByName[[string]$disk.FriendlyName]
-            }
-
-            $model = ConvertTo-TextOrNull $disk.FriendlyName
-            $mediaType = $null
-            $busType = ConvertTo-TextOrNull $disk.BusType
-            $health = ConvertTo-TextOrNull $disk.HealthStatus
-            $operational = $null
-            if ($null -ne $disk.OperationalStatus) {
-                $operational = (@($disk.OperationalStatus) -join ", ")
-            }
-            $firmware = ConvertTo-TextOrNull $disk.FirmwareVersion
-            $serial = $disk.SerialNumber
-            if ($physical) {
-                $physicalName = ConvertTo-TextOrNull $physical.FriendlyName
-                if ($physicalName) { $model = $physicalName }
-                $mediaType = ConvertTo-TextOrNull $physical.MediaType
-                $physicalBus = ConvertTo-TextOrNull $physical.BusType
-                if ($physicalBus) { $busType = $physicalBus }
-                $physicalHealth = ConvertTo-TextOrNull $physical.HealthStatus
-                if ($physicalHealth) { $health = $physicalHealth }
-                if ($null -ne $physical.OperationalStatus) {
-                    $operational = (@($physical.OperationalStatus) -join ", ")
+                $physical = $null
+                if ($physicalById.ContainsKey([string]$number)) {
+                    $physical = $physicalById[[string]$number]
+                } elseif ($disk.FriendlyName -and $physicalByName.ContainsKey([string]$disk.FriendlyName)) {
+                    $physical = $physicalByName[[string]$disk.FriendlyName]
                 }
-                $physicalFirmware = ConvertTo-TextOrNull $physical.FirmwareVersion
-                if ($physicalFirmware) { $firmware = $physicalFirmware }
-                if ($physical.SerialNumber) { $serial = $physical.SerialNumber }
-            }
-            if ([string]::IsNullOrWhiteSpace([string]$operational)) {
+                $drive = $null
+                if ($driveByIndex.ContainsKey($number)) {
+                    $drive = $driveByIndex[$number]
+                }
+
+                $model = ConvertTo-TextOrNull $disk.FriendlyName
+                $mediaType = $null
+                $busType = ConvertTo-TextOrNull $disk.BusType
+                $health = ConvertTo-TextOrNull $disk.HealthStatus
                 $operational = $null
-            }
+                if ($null -ne $disk.OperationalStatus) {
+                    $operational = (@($disk.OperationalStatus) -join ", ")
+                }
+                $firmware = ConvertTo-TextOrNull $disk.FirmwareVersion
+                $serial = $disk.SerialNumber
+                if ($physical) {
+                    $physicalName = ConvertTo-TextOrNull $physical.FriendlyName
+                    if ($physicalName) { $model = $physicalName }
+                    $mediaType = ConvertTo-TextOrNull $physical.MediaType
+                    $physicalBus = ConvertTo-TextOrNull $physical.BusType
+                    if ($physicalBus) { $busType = $physicalBus }
+                    $physicalHealth = ConvertTo-TextOrNull $physical.HealthStatus
+                    if ($physicalHealth) { $health = $physicalHealth }
+                    if ($null -ne $physical.OperationalStatus) {
+                        $operational = (@($physical.OperationalStatus) -join ", ")
+                    }
+                    $physicalFirmware = ConvertTo-TextOrNull $physical.FirmwareVersion
+                    if ($physicalFirmware) { $firmware = $physicalFirmware }
+                    if ($physical.SerialNumber) { $serial = $physical.SerialNumber }
+                }
+                if ($drive) {
+                    # Fill only the gaps from Win32_DiskDrive.
+                    if (-not $model) { $model = ConvertTo-TextOrNull $drive.Model }
+                    if (-not $busType) { $busType = ConvertTo-TextOrNull $drive.InterfaceType }
+                    if (-not $health) {
+                        $status = ConvertTo-TextOrNull $drive.Status
+                        $health = $(if ($status -eq "OK") { "Healthy" } else { $status })
+                    }
+                    if (-not $firmware) { $firmware = ConvertTo-TextOrNull $drive.FirmwareRevision }
+                    if (-not $serial -and $drive.SerialNumber) { $serial = $drive.SerialNumber }
+                    if ($null -eq $sizeBytes) { $sizeBytes = ConvertTo-LongOrNull $drive.Size }
+                }
+                if ([string]::IsNullOrWhiteSpace([string]$operational)) {
+                    $operational = $null
+                }
 
-            [void]$result.Add(@{
-                Number            = $number
-                Letters           = @($letters.ToArray())
-                Label             = $(if ($labels.Count -gt 0) { @($labels.ToArray()) -join " / " } else { $null })
-                Filesystem        = $(if ($filesystems.Count -gt 0) { @($filesystems.ToArray()) -join " / " } else { $null })
-                SizeBytes         = $sizeBytes
-                FreeBytes         = $freeBytes
-                Model             = $model
-                MediaType         = $mediaType
-                BusType           = $busType
-                Health            = $health
-                OperationalStatus = $operational
-                Firmware          = $firmware
-                SerialMasked      = Get-MaskedSerial $serial
-                PartitionStyle    = ConvertTo-TextOrNull $disk.PartitionStyle
-                SpindleRpm        = $(if ($physical -and $physical.SpindleSpeed -and [int]$physical.SpindleSpeed -gt 0) { [int]$physical.SpindleSpeed } else { $null })
-                LogicalSectorSize = ConvertTo-LongOrNull $disk.LogicalSectorSize
-                PhysicalSectorSize = ConvertTo-LongOrNull $disk.PhysicalSectorSize
-                AllocatedSizeBytes = ConvertTo-LongOrNull $disk.AllocatedSize
-                InterfaceType     = $(if ($interfaceByIndex.ContainsKey($number)) { $interfaceByIndex[$number] } else { $null })
-            })
+                [void]$result.Add(@{
+                    Number            = $number
+                    Letters           = @($letters.ToArray())
+                    Label             = $(if ($labels.Count -gt 0) { @($labels.ToArray()) -join " / " } else { $null })
+                    Filesystem        = $(if ($filesystems.Count -gt 0) { @($filesystems.ToArray()) -join " / " } else { $null })
+                    SizeBytes         = $sizeBytes
+                    FreeBytes         = $freeBytes
+                    Model             = $model
+                    MediaType         = $mediaType
+                    BusType           = $busType
+                    Health            = $health
+                    OperationalStatus = $operational
+                    Firmware          = $firmware
+                    SerialMasked      = Get-MaskedSerial $serial
+                    PartitionStyle    = ConvertTo-TextOrNull $disk.PartitionStyle
+                    SpindleRpm        = $(if ($physical -and $physical.SpindleSpeed -and [int]$physical.SpindleSpeed -gt 0) { [int]$physical.SpindleSpeed } else { $null })
+                    LogicalSectorSize = ConvertTo-LongOrNull $disk.LogicalSectorSize
+                    PhysicalSectorSize = ConvertTo-LongOrNull $disk.PhysicalSectorSize
+                    AllocatedSizeBytes = ConvertTo-LongOrNull $disk.AllocatedSize
+                    InterfaceType     = $(if ($drive) { ConvertTo-TextOrNull $drive.InterfaceType } else { $null })
+                })
+            } catch {
+                # One bad disk must not blank the others.
+                Add-AgentWarning ("ディスク静的情報({0}): {1}" -f $number, $_.Exception.Message)
+                if ($null -ne $number) {
+                    [void]$result.Add(@{
+                        Number = $number; Letters = @(); Label = $null
+                        Filesystem = $null; SizeBytes = $null; FreeBytes = $null
+                        Model = $null; MediaType = $null; BusType = $null
+                        Health = $null; OperationalStatus = $null
+                        Firmware = $null; SerialMasked = $null
+                        PartitionStyle = $null; SpindleRpm = $null
+                        LogicalSectorSize = $null; PhysicalSectorSize = $null
+                        AllocatedSizeBytes = $null; InterfaceType = $null
+                    })
+                }
+            }
         }
         return @{ Disks = @($result.ToArray()) }
     }
@@ -1471,7 +1650,7 @@ function Get-DiskMetrics {
     $formattedByNumber = @{}
     $instanceByNumber = @{}
     try {
-        foreach ($instance in @(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction Stop)) {
+        foreach ($instance in @(Get-CimInstances -ClassName Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Property @("Name","PercentDiskTime","DiskReadBytesPersec","DiskWriteBytesPersec","DiskReadsPersec","DiskWritesPersec","CurrentDiskQueueLength","AvgDiskBytesPerTransfer","AvgDiskReadQueueLength","AvgDiskWriteQueueLength","SplitIOPerSec","PercentIdleTime"))) {
             if ($instance.Name -eq "_Total") { continue }
             if ($instance.Name -match "^(\d+)\s*(.*)$") {
                 $number = [int]$Matches[1]
@@ -1486,7 +1665,7 @@ function Get-DiskMetrics {
     # Latency from raw average-timer counter deltas (per instance).
     $latencyByNumber = @{}
     try {
-        foreach ($raw in @(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -ErrorAction Stop)) {
+        foreach ($raw in @(Get-CimInstances -ClassName Win32_PerfRawData_PerfDisk_PhysicalDisk -Property @("Name","Frequency_PerfTime","AvgDisksecPerRead","AvgDisksecPerRead_Base","AvgDisksecPerWrite","AvgDisksecPerWrite_Base"))) {
             if ($raw.Name -eq "_Total") { continue }
             if ($raw.Name -notmatch "^(\d+)\s*(.*)$") { continue }
             $number = [int]$Matches[1]
@@ -1650,7 +1829,7 @@ function Get-ProcessMetrics {
         $rows = New-Object System.Collections.ArrayList
         $handles = $null
         try {
-            $instances = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop)
+            $instances = @(Get-CimInstances -ClassName Win32_PerfFormattedData_PerfProc_Process -Property @("Name","HandleCount","PercentProcessorTime","WorkingSetPrivate","WorkingSet","IDProcess","IODataBytesPersec","ThreadCount","PageFaultsPersec"))
             $logical = $script:LogicalProcessors
             if ($logical -lt 1) { $logical = 1 }
             foreach ($instance in $instances) {
@@ -1723,7 +1902,7 @@ function Get-BatteryMetrics {
     $result = Get-CachedValue -Key "battery" -Seconds 30 -Producer {
         $battery = $null
         try {
-            $batteries = @(Get-CimInstance Win32_Battery -ErrorAction Stop)
+            $batteries = @(Get-CimInstances -ClassName Win32_Battery -Property @("BatteryStatus","EstimatedChargeRemaining"))
             if ($batteries.Count -gt 0) {
                 $first = $batteries[0]
                 $statusText = $null
@@ -1745,24 +1924,24 @@ function Get-BatteryMetrics {
                 $fullChargeCapacity = $null
                 $cycleCount = $null
                 try {
-                    $staticData = Get-CimInstance -Namespace "root/wmi" `
-                        -ClassName BatteryStaticData -ErrorAction Stop |
+                    $staticData = Get-CimInstances -Namespace "root/wmi" `
+                        -ClassName BatteryStaticData |
                         Select-Object -First 1
                     if ($staticData) {
                         $designCapacity = ConvertTo-LongOrNull $staticData.DesignedCapacity
                     }
                 } catch { }
                 try {
-                    $fullData = Get-CimInstance -Namespace "root/wmi" `
-                        -ClassName BatteryFullChargedCapacity -ErrorAction Stop |
+                    $fullData = Get-CimInstances -Namespace "root/wmi" `
+                        -ClassName BatteryFullChargedCapacity |
                         Select-Object -First 1
                     if ($fullData) {
                         $fullChargeCapacity = ConvertTo-LongOrNull $fullData.FullChargedCapacity
                     }
                 } catch { }
                 try {
-                    $cycleData = Get-CimInstance -Namespace "root/wmi" `
-                        -ClassName BatteryCycleCount -ErrorAction Stop |
+                    $cycleData = Get-CimInstances -Namespace "root/wmi" `
+                        -ClassName BatteryCycleCount |
                         Select-Object -First 1
                     if ($cycleData) {
                         $cycleCount = ConvertTo-LongOrNull $cycleData.CycleCount
@@ -1845,7 +2024,9 @@ function Add-LhmSensorItems {
 function Get-SensorMetrics {
     # Optional LibreHardwareMonitor integration (its built-in web server).
     # Unreachable means sensors: null and no warning.
-    $result = Get-CachedValue -Key "lhm-sensors" -Seconds 2 -Producer {
+    $result = Get-CachedValue -Key "lhm-sensors" -Seconds 2 `
+        -AlternateWhen { param($d) -not $d -or -not $d.Sensors } `
+        -AlternateSeconds 10 -Producer {
         $sensors = $null
         try {
             $request = [System.Net.HttpWebRequest]::Create(
@@ -1888,17 +2069,29 @@ function Get-MetricsJson {
     # in normal operation, so a slow collection cannot block a response.
     $now = Get-Date
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $sectionWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $breakdown = [ordered]@{
+        cpuMs = 0; memoryMs = 0; gpuMs = 0; networkMs = 0
+        diskMs = 0; processMs = 0; systemMs = 0; sensorsMs = 0; otherMs = 0
+    }
     $script:Warnings = New-Object System.Collections.ArrayList
 
     $systemInfo = Get-SystemInfo
+    $breakdown.systemMs += [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $cpu = Get-CpuMetrics -SystemInfo $systemInfo
+    $breakdown.cpuMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $memory = Get-MemoryMetrics -SystemInfo $systemInfo
+    $breakdown.memoryMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $gpuResult = Get-GpuMetrics
+    $breakdown.gpuMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $gpus = @()
     if ($gpuResult -and $gpuResult.Gpus) { $gpus = @($gpuResult.Gpus) }
     $network = Get-NetworkMetrics
+    $breakdown.networkMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $disks = @(Get-DiskMetrics)
+    $breakdown.diskMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $processResult = Get-ProcessMetrics
+    $breakdown.processMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $processes = @()
     $topMemoryProcesses = @()
     $handles = $null
@@ -1911,7 +2104,9 @@ function Get-MetricsJson {
     }
     $battery = Get-BatteryMetrics
     $systemDetails = Get-SystemDetails
+    $breakdown.systemMs += [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $sensors = Get-SensorMetrics
+    $breakdown.sensorsMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $displays = @()
     if ($systemInfo -and $systemInfo.Displays) {
         $displays = @($systemInfo.Displays)
@@ -1923,6 +2118,11 @@ function Get-MetricsJson {
     }
 
     $stopwatch.Stop()
+    $sectionTotal = $breakdown.cpuMs + $breakdown.memoryMs + $breakdown.gpuMs +
+        $breakdown.networkMs + $breakdown.diskMs + $breakdown.processMs +
+        $breakdown.systemMs + $breakdown.sensorsMs
+    $breakdown.otherMs = [long][Math]::Max(0,
+        $stopwatch.ElapsedMilliseconds - $sectionTotal)
 
     $metrics = [ordered]@{
         schema    = 1
@@ -2002,6 +2202,7 @@ function Get-MetricsJson {
             intervalMs   = $script:IntervalMs
             startedAt    = $script:StartedAt
             collectionMs = [long]$stopwatch.ElapsedMilliseconds
+            collectionBreakdown = $breakdown
             # Placeholder replaced by the HTTP handler with the real age
             # of this snapshot at response time.
             snapshotAgeMs = "__SNAPSHOT_AGE_MS__"
