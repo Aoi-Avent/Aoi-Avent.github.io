@@ -57,7 +57,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.8.3"
+$AgentVersion = "1.8.4"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -143,6 +143,17 @@ if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
         FastCatalogCacheUtc = $null
         FastResolvedCache = [hashtable]::Synchronized(@{})
         FastReaderLastRestartReason = $null
+        # v1.8.4: JSON fallback accounting (the silent
+        # ConvertTo-Json fallback was the 46s stall),
+        # per-phase collector timing, fast-reader restart
+        # budget, and the search build request flag.
+        CollectorJsonFallbacks = 0
+        CollectorLastJsonError = $null
+        CollectorPhaseMs  = $null
+        CollectorAssembleMs = $null
+        FastReaderRestartTimes = @()
+        FastReaderDisabledUntilUtc = $null
+        SearchBuildRequested = $false
     })
 }
 # Stale-while-revalidate refresh state, shared between the HTTP process,
@@ -214,7 +225,14 @@ foreach ($pair in @(
     @("SnapshotBytes", $null), @("FastCatalogCache", $null),
     @("FastCatalogCacheUtc", $null),
     @("FastResolvedCache", [hashtable]::Synchronized(@{})),
-    @("FastReaderLastRestartReason", $null))) {
+    @("FastReaderLastRestartReason", $null),
+    @("CollectorJsonFallbacks", 0),
+    @("CollectorLastJsonError", $null),
+    @("CollectorPhaseMs", $null),
+    @("CollectorAssembleMs", $null),
+    @("FastReaderRestartTimes", @()),
+    @("FastReaderDisabledUntilUtc", $null),
+    @("SearchBuildRequested", $false))) {
     if (-not $script:SharedState.ContainsKey($pair[0])) {
         $script:SharedState[$pair[0]] = $pair[1]
     }
@@ -334,16 +352,50 @@ public static class AoiMonitorNative {
         System.Collections.IDictionary dict =
             v as System.Collections.IDictionary;
         if (dict != null) {
+            // v1.8.4: snapshot the entries under SyncRoot
+            // first. Producer data can contain synchronized
+            // hashtables / ArrayLists that another runspace
+            // mutates; enumerating them live threw
+            // InvalidOperationException, which silently fell
+            // back to PS 5.1 ConvertTo-Json and stalled the
+            // collector for tens of seconds (2026-12-24
+            // diagnostics: phase=json 46s, jsonMs=1).
+            System.Collections.ArrayList entries =
+                new System.Collections.ArrayList();
+            try {
+                lock (dict.SyncRoot) {
+                    foreach (System.Collections.DictionaryEntry e
+                            in dict) {
+                        entries.Add(e);
+                    }
+                }
+            } catch {
+                try {
+                    foreach (System.Collections.DictionaryEntry e
+                            in dict) {
+                        entries.Add(e);
+                    }
+                } catch { }
+            }
             sb.Append('{');
             bool first = true;
-            foreach (System.Collections.DictionaryEntry e
-                    in dict) {
+            foreach (object rawEntry in entries) {
+                System.Collections.DictionaryEntry e =
+                    (System.Collections.DictionaryEntry)rawEntry;
                 if (!first) sb.Append(',');
                 first = false;
-                WriteJsonStringSb(sb,
-                    e.Key == null ? "" : e.Key.ToString());
+                try {
+                    WriteJsonStringSb(sb,
+                        e.Key == null ? "" : e.Key.ToString());
+                } catch {
+                    WriteJsonStringSb(sb, "");
+                }
                 sb.Append(':');
-                WriteJsonValue(sb, e.Value, depth + 1);
+                try {
+                    WriteJsonValue(sb, e.Value, depth + 1);
+                } catch {
+                    sb.Append("null");
+                }
             }
             sb.Append('}');
             return;
@@ -351,12 +403,34 @@ public static class AoiMonitorNative {
         System.Collections.IEnumerable seq =
             v as System.Collections.IEnumerable;
         if (seq != null) {
+            System.Collections.ArrayList items =
+                new System.Collections.ArrayList();
+            System.Collections.ICollection coll =
+                v as System.Collections.ICollection;
+            try {
+                if (coll != null) {
+                    lock (coll.SyncRoot) {
+                        foreach (object item in seq) {
+                            items.Add(item);
+                        }
+                    }
+                } else {
+                    foreach (object item in seq) {
+                        items.Add(item);
+                        if (items.Count > 100000) break;
+                    }
+                }
+            } catch { }
             sb.Append('[');
             bool first = true;
-            foreach (object item in seq) {
+            foreach (object item in items) {
                 if (!first) sb.Append(',');
                 first = false;
-                WriteJsonValue(sb, item, depth + 1);
+                try {
+                    WriteJsonValue(sb, item, depth + 1);
+                } catch {
+                    sb.Append("null");
+                }
             }
             sb.Append(']');
             return;
@@ -642,12 +716,43 @@ function ConvertTo-FastJson {
     # was where the collector spent 41s on the real PC
     # (collectorPhase=json in the 2026-12-23 diagnostics).
     param($Value)
+    # v1.8.4: NO ConvertTo-Json fallback. The v1.8.3 fallback
+    # was silent and took tens of seconds on this payload, so
+    # one native-serializer exception (e.g. a collection
+    # mutated by another runspace mid-enumeration) froze
+    # publishing while health still showed jsonMs=1 from the
+    # previous cycle. A failure now returns a minimal
+    # snapshot immediately and is counted in health
+    # (collectorJsonFallbacks / collectorLastJsonError), so
+    # the display keeps updating and the cause is visible.
     try {
         if (Initialize-NativeHelper) {
             return [AoiMonitorNative]::SerializeJson($Value)
         }
-    } catch { }
-    return ($Value | ConvertTo-Json -Depth 8 -Compress)
+        throw "ネイティブ補助を利用できません"
+    } catch {
+        try {
+            $script:SharedState.CollectorJsonFallbacks =
+                [long]$script:SharedState.CollectorJsonFallbacks + 1
+            $script:SharedState.CollectorLastJsonError =
+                $_.Exception.Message
+        } catch { }
+        $message = $_.Exception.Message -replace '["\\]', " "
+        return ('{"schema":1,"timestamp":"' +
+            (Get-Date).ToString("o") +
+            '","hostname":null,"uptimeSec":null,"os":null,' +
+            '"cpu":null,"memory":null,"gpus":[],"network":null,' +
+            '"disks":[],"processes":[],"topMemoryProcesses":[],' +
+            '"battery":null,"system":null,"sensors":null,' +
+            '"alerts":[],"agent":{"version":"' + $AgentVersion +
+            '","port":' + $Port +
+            ',"intervalMs":' + $script:IntervalMs +
+            ',"collectionMs":"__COLLECTION_MS__",' +
+            '"jsonMs":"__JSON_MS__","snapshotAgeMs":' +
+            '"__SNAPSHOT_AGE_MS__","warnings":["JSON化に失敗' +
+            'しました（最小スナップショットを表示中）: ' +
+            $message + '"]}}')
+    }
 }
 
 # ---------------------------------------------------------------- helpers
@@ -2144,8 +2249,8 @@ function Invoke-VolatileFetch {
                 }
             }
             if ($uptimeSec -gt 20) {
-                Add-AgentWarning ("{0} の値をまだ取得できて" +
-                    "いません。" -f $section)
+                Add-AgentWarning (("{0} の値をまだ取得できて" +
+                    "いません。") -f $section)
             }
         }
         # Fast-path health warnings (disabled / unresolved),
@@ -2264,7 +2369,12 @@ function Invoke-FastReaderLoop {
         # v1.8.3: publish a pending state for every section
         # up front, so health/UI never show only the sections
         # the reader happened to reach before a restart.
-        if (-not $script:FastPathDetail.Contains($section)) {
+        $sharedDetail = $script:SharedState.FastDetailObject
+        if (-not $script:FastPathDetail.Contains($section) -and
+            -not ($sharedDetail -and
+                $sharedDetail.Contains($section) -and
+                $sharedDetail[$section].status -eq
+                    "performance-counter")) {
             Set-FastDetail -Key $section -Status "pending" `
                 -Category $null -Method $null `
                 -Reason "高速取得の解決待ち（CIM取得で代替中）" `
@@ -2298,9 +2408,15 @@ function Invoke-FastReaderLoop {
                 continue
             }
             $enabled[$section] = $true
-            Set-FastDetail -Key $section -Status "staging" `
-                -Category $null -Method $null `
-                -Reason "段階的に有効化中" -Matched 0 -Missing @()
+            $sharedDetail2 = $script:SharedState.FastDetailObject
+            if (-not ($sharedDetail2 -and
+                    $sharedDetail2.Contains($section) -and
+                    $sharedDetail2[$section].status -eq
+                        "performance-counter")) {
+                Set-FastDetail -Key $section -Status "staging" `
+                    -Category $null -Method $null `
+                    -Reason "段階的に有効化中" -Matched 0 -Missing @()
+            }
             break
         }
         foreach ($section in $order) {
@@ -2407,8 +2523,8 @@ function Invoke-FastReaderLoop {
                 }
             } catch { }
             try {
-                Write-Host ("[fastpath] 高速リーダーが例外で" +
-                    "停止しました: {0}" -f $message) `
+                Write-Host (("[fastpath] 高速リーダーが例外で" +
+                    "停止しました: {0}") -f $message) `
                     -ForegroundColor Yellow
             } catch { }
         }
@@ -5372,6 +5488,10 @@ function Get-MetricsJson {
             [System.Text.Encoding]::UTF8.GetByteCount($json)
     } catch { }
     $totalMs = [long]$stopwatch.ElapsedMilliseconds
+    try {
+        $script:SharedState.CollectorAssembleMs =
+            [long][Math]::Max(0, $totalMs - $jsonMs)
+    } catch { }
     $json = $json.Replace('"collectionMs":"__COLLECTION_MS__"',
         '"collectionMs":' + [string]$totalMs)
     $json = $json.Replace('"jsonMs":"__JSON_MS__"',
@@ -5521,6 +5641,17 @@ function Invoke-CollectorLoop {
             }
             if ([int]$script:SharedState.ActiveGeneration -eq
                     $myGeneration) {
+                # v1.8.4: phase细分. "json" previously covered
+                # everything after assembly (publish + wait
+                # included), which hid where the collector
+                # actually spent 46s.
+                try {
+                    $script:SharedState.CollectorPhase = @{
+                        Phase = "publish"
+                        SinceUtc = [DateTime]::UtcNow }
+                } catch { }
+                $publishWatch =
+                    [System.Diagnostics.Stopwatch]::StartNew()
                 # v1.8.2: real cycle time (assembly + publish),
                 # for /api/health and the 60s console summary.
                 $cycleMs = [long]((Get-Date) -
@@ -5545,6 +5676,18 @@ function Invoke-CollectorLoop {
                 $script:SharedState.Ready = $true
                 $script:SharedState.Error = $null
                 $script:SharedState.ConsecutiveErrors = 0
+                $publishWatch.Stop()
+                try {
+                    $script:SharedState.CollectorPhaseMs =
+                        [ordered]@{
+                            assembleMs =
+                                $script:SharedState.CollectorAssembleMs
+                            jsonMs =
+                                $script:SharedState.CollectorJsonMs
+                            publishMs = [long]$publishWatch.ElapsedMilliseconds
+                            waitMs = $script:CollectorLastWaitMs
+                        }
+                } catch { }
             }
         } catch {
             if ([int]$script:SharedState.ActiveGeneration -eq
@@ -5561,6 +5704,13 @@ function Invoke-CollectorLoop {
             $sleepMs = [Math]::Max($sleepMs, 1000)
         }
         if ($sleepMs -lt 0) { $sleepMs = 0 }
+        try {
+            $script:SharedState.CollectorPhase = @{
+                Phase = "wait"; SinceUtc = [DateTime]::UtcNow }
+            $script:SharedState.CollectorHeartbeatUtc =
+                [DateTime]::UtcNow
+        } catch { }
+        $script:CollectorLastWaitMs = [long][Math]::Max(0, $sleepMs)
         $slept = 0
         while ($slept -lt $sleepMs -and -not $script:SharedState.Stop -and
                [int]$script:SharedState.ActiveGeneration -eq
@@ -5590,15 +5740,24 @@ function Set-CimStatus {
         $InFlightSinceUtc,
         $LastFetchUtc,
         [string]$ErrorMessage,
-        [int]$ErrorStreak
+        [int]$ErrorStreak,
+        $LastFetchDurationMs
     )
     try {
+        # v1.8.4: preserve last fetch duration when a caller
+        # (heartbeat during wait) does not supply one.
+        if ($null -eq $LastFetchDurationMs -and
+            $script:SharedState.CimStatus.ContainsKey($Section)) {
+            $LastFetchDurationMs =
+                $script:SharedState.CimStatus[$Section].LastFetchDurationMs
+        }
         $script:SharedState.CimStatus[$Section] = @{
             HeartbeatUtc     = [DateTime]::UtcNow
             InFlightSinceUtc = $InFlightSinceUtc
             LastFetchUtc     = $LastFetchUtc
             Error            = $ErrorMessage
             ErrorStreak      = $ErrorStreak
+            LastFetchDurationMs = $LastFetchDurationMs
             Generation       = $CimGeneration
         }
     } catch { }
@@ -5766,7 +5925,8 @@ function Invoke-CimWorkerLoop {
                     Set-CimStatus -Section $Section `
                         -InFlightSinceUtc $null `
                         -LastFetchUtc $lastFetchUtc `
-                        -ErrorMessage $null -ErrorStreak 0
+                        -ErrorMessage $null -ErrorStreak 0 `
+                        -LastFetchDurationMs ([long]$watch.ElapsedMilliseconds)
                     continue
                 }
                 if ($Section -eq "disk") {
@@ -5800,11 +5960,12 @@ function Invoke-CimWorkerLoop {
                     -InFlightSinceUtc $null `
                     -LastFetchUtc $lastFetchUtc `
                     -ErrorMessage $_.Exception.Message `
-                    -ErrorStreak $errorStreak
+                    -ErrorStreak $errorStreak `
+                    -LastFetchDurationMs ([long]$watch.ElapsedMilliseconds)
                 if ($errorStreak -eq 1 -or ($errorStreak % 20) -eq 0) {
                     try {
-                        Write-Host ("[cim] {0} のCIM取得に失敗" +
-                            "（{1}回連続）: {2}" -f $Section,
+                        Write-Host (("[cim] {0} のCIM取得に失敗" +
+                            "（{1}回連続）: {2}") -f $Section,
                             $errorStreak, $_.Exception.Message) `
                             -ForegroundColor Yellow
                     } catch { }
@@ -5822,6 +5983,17 @@ function Invoke-CimWorkerLoop {
             $slice = [Math]::Min(50, $sleepMs - $slept)
             Start-Sleep -Milliseconds $slice
             $slept += $slice
+            # v1.8.4: heartbeat while waiting/paced out, so
+            # heartbeatAgeMs means "worker alive", not "last
+            # fetch finished" (they were identical in the
+            # 2026-12-24 diagnostics).
+            if (($slept % 250) -lt 50) {
+                Set-CimStatus -Section $Section `
+                    -InFlightSinceUtc $null `
+                    -LastFetchUtc $lastFetchUtc `
+                    -ErrorMessage $null `
+                    -ErrorStreak $errorStreak
+            }
         }
       } catch {
         # v1.8.3: never die silently. Record and keep looping;
@@ -6144,7 +6316,9 @@ function Invoke-DiskMapScan {
             error       = $null
             tree        = $tree
         }
-        $json = $response | ConvertTo-Json -Depth 100 -Compress
+        # v1.8.4: native serializer (ConvertTo-Json -Depth 100
+        # on the treemap was another multi-second stall).
+        $json = ConvertTo-FastJson -Value $response
         try {
             $dataDir = Get-DataDir
             $cachePath = Join-Path $dataDir `
@@ -6171,8 +6345,8 @@ function Invoke-DiskMapScan {
         $entry.Json = $json
         $entry.HeartbeatUtc = [DateTime]::UtcNow
         try {
-            Write-Host ("[diskmap] {0}: 走査完了 " +
-                "（ファイル{1}件、フォルダ{2}件、スキップ{3}件）" -f
+            Write-Host (("[diskmap] {0}: 走査完了 " +
+                "（ファイル{1}件、フォルダ{2}件、スキップ{3}件）") -f
                 $letter, $fileTotal, $dirTotal, $skipped) `
                 -ForegroundColor DarkGray
         } catch { }
@@ -6728,12 +6902,26 @@ function Invoke-SearchIndexLoop {
             $state.State = "ready"
             $state.Source = "index"
         } else {
-            $state.ReindexRequested = $true
+            # v1.8.4: do not start the full-disk index walk at
+            # boot; it competed with every producer during the
+            # fragile startup window. Build after 120s, or
+            # immediately when search/reindex is requested.
+            $state.State = "indexing"
+            $script:SearchAutoBuildDueUtc =
+                [DateTime]::UtcNow.AddSeconds(120)
         }
         while (-not $script:SharedState.Stop -and
                [int]$script:SharedState.SearchIndexGeneration -eq
                    $SearchIndexGeneration) {
             $state.HeartbeatUtc = [DateTime]::UtcNow
+            if (-not $state.Index -and -not (Find-Everything) -and
+                -not $state.ReindexRequested -and
+                ($script:SharedState.SearchBuildRequested -or
+                 ($script:SearchAutoBuildDueUtc -and
+                  [DateTime]::UtcNow -ge
+                      $script:SearchAutoBuildDueUtc))) {
+                $state.ReindexRequested = $true
+            }
             if ($state.ReindexRequested) {
                 $state.ReindexRequested = $false
                 $state.State = "indexing"
@@ -6764,8 +6952,8 @@ function Invoke-SearchIndexLoop {
                         } catch { }
                     }
                     try {
-                        Write-Host ("[search] インデックス構築完了" +
-                            "（{0}件）。" -f $built.Count) `
+                        Write-Host (("[search] インデックス構築完了" +
+                            "（{0}件）。") -f $built.Count) `
                             -ForegroundColor DarkGray
                     } catch { }
                 }
@@ -6789,8 +6977,8 @@ function Invoke-SearchIndexLoop {
             $state.State = "unavailable"
         }
         try {
-            Write-Host ("[search] インデックスワーカーが例外で" +
-                "停止しました: {0}" -f $_.Exception.Message) `
+            Write-Host (("[search] インデックスワーカーが例外で" +
+                "停止しました: {0}") -f $_.Exception.Message) `
                 -ForegroundColor Yellow
         } catch { }
     }
@@ -7598,6 +7786,14 @@ function Test-FastReaderAlive {
     # snapshots never stall while this happens.
     if ($script:SharedState.Stop) { return }
     $now = [DateTime]::UtcNow
+    # v1.8.4: restart budget. Six restarts in 109s on the real
+    # PC (each re-parsing this script) added more load than
+    # the reader saved; CIM covers every section, so after 6
+    # restarts in 10 minutes the reader rests for 10 minutes.
+    if ($script:SharedState.FastReaderDisabledUntilUtc -and
+        $now -lt [DateTime]$script:SharedState.FastReaderDisabledUntilUtc) {
+        return
+    }
     if ($script:FastReaderRestartPending) {
         if ($now -ge $script:FastReaderRestartDueUtc) {
             $script:FastReaderRestartPending = $false
@@ -7636,7 +7832,7 @@ function Test-FastReaderAlive {
         # Category resolution may enumerate the whole catalog;
         # give it longer than a plain counter read.
         $limitSec = 3.5
-        if ($breadcrumb.Phase -eq "resolve") { $limitSec = 30 }
+        if ($breadcrumb.Phase -eq "resolve") { $limitSec = 60 }
         if ($ageSec -gt $limitSec) {
             $hangSection = [string]$breadcrumb.Section
             $hangAgeSec = $ageSec
@@ -7665,11 +7861,25 @@ function Test-FastReaderAlive {
     # made contention worse (16 restarts in 286s, no reason
     # recorded). Resolution caches now survive restarts too.
     $heartbeatHung = (-not $hangSection -and -not $breadcrumb -and
-        $null -ne $heartbeatAgeSec -and $heartbeatAgeSec -gt 20 -and
+        $null -ne $heartbeatAgeSec -and $heartbeatAgeSec -gt 30 -and
         ((Get-Date) - $script:FastReaderLastStart).TotalSeconds -gt 30)
     if (-not $hangSection -and -not $readerDead -and
         -not $heartbeatHung) {
         return
+    }
+    $restartTimes = @(@($script:SharedState.FastReaderRestartTimes) |
+        Where-Object { ($now - [DateTime]$_).TotalMinutes -lt 10 })
+    $restartTimes += $now
+    $script:SharedState.FastReaderRestartTimes = $restartTimes
+    if ($restartTimes.Count -ge 6) {
+        $script:SharedState.FastReaderDisabledUntilUtc =
+            $now.AddMinutes(10)
+        $script:SharedState.FastReaderLastRestartReason =
+            "再起動が10分間に6回に達したため、高速リーダーを" +
+            "10分間休止します（CIM取得で代替中）"
+        Write-Host ("[fastpath] 再起動が続いたため高速リーダーを" +
+            "10分間休止します（CIM取得で代替中）。") `
+            -ForegroundColor Yellow
     }
     $backoff = Get-BackoffSeconds `
         -Consecutive $script:FastReaderConsecutiveRestarts `
@@ -7715,11 +7925,11 @@ function Test-FastReaderAlive {
             }
         }
         if ($excludedCounter) {
-            Write-Host ("[fastpath] 高速取得が同じカウンターで" +
+            Write-Host (("[fastpath] 高速取得が同じカウンターで" +
                 "繰り返し停止しました: {0}（{1} / {2}）。" +
                 "このカウンターだけ恒久除外し、セクションは" +
                 "高速取得を続けます。リーダーを約{3}秒後に" +
-                "再起動します。" -f
+                "再起動します。") -f
                 $hangSection, $phase, $counter, $backoff) `
                 -ForegroundColor Yellow
         } else {
@@ -7737,10 +7947,10 @@ function Test-FastReaderAlive {
                 Reason   = ("停止検知（{0} / {1}、約{2}秒）" -f
                     $phase, $counter, [Math]::Round($hangAgeSec))
             }
-            Write-Host ("[fastpath] 高速取得が停止しました: " +
+            Write-Host (("[fastpath] 高速取得が停止しました: " +
                 "{0}（{1} / {2}、約{3}秒）。このセクションだけ" +
                 "約{4}分間CIM取得に切り替え、リーダーを約{5}秒後に" +
-                "再起動します。" -f
+                "再起動します。") -f
                 $hangSection, $phase, $counter,
                 [Math]::Round($hangAgeSec), $disableMin, $backoff) `
                 -ForegroundColor Yellow
@@ -7766,16 +7976,16 @@ function Test-FastReaderAlive {
         }
         $script:SharedState.FastReaderLastRestartReason =
             "停止: " + $deadReason
-        Write-Host ("[fastpath] 高速リーダーが停止していたため" +
-            "約{0}秒後に再起動します。理由: {1}" -f $backoff,
+        Write-Host (("[fastpath] 高速リーダーが停止していたため" +
+            "約{0}秒後に再起動します。理由: {1}") -f $backoff,
             $deadReason) `
             -ForegroundColor Yellow
     } else {
         # v1.8.3: heartbeat-hung restarts previously recorded
         # no reason anywhere (lastError/lastFastHang stayed
         # null through 16 restarts on the real PC).
-        $reasonText = ("ハートビートが約{0}秒途絶えました" +
-            "（ブレッドクラムなし）" -f
+        $reasonText = (("ハートビートが約{0}秒途絶えました" +
+            "（ブレッドクラムなし）") -f
             [Math]::Round($heartbeatAgeSec))
         $script:SharedState.FastReaderLastError = [ordered]@{
             message = $reasonText
@@ -7783,8 +7993,8 @@ function Test-FastReaderAlive {
         }
         $script:SharedState.FastReaderLastRestartReason =
             $reasonText
-        Write-Host ("[fastpath] 高速リーダーの応答がないため" +
-            "約{0}秒後に再起動します。理由: {1}" -f $backoff,
+        Write-Host (("[fastpath] 高速リーダーの応答がないため" +
+            "約{0}秒後に再起動します。理由: {1}") -f $backoff,
             $reasonText) `
             -ForegroundColor Yellow
     }
@@ -7950,17 +8160,17 @@ function Test-CimWorkersAlive {
         $restart.DueUtc = $now.AddSeconds($backoff)
         if ($hung) {
             if ($heartbeatStale) {
-                Write-Host ("[cim] {0} ワーカーの応答が約{1}秒" +
+                Write-Host (("[cim] {0} ワーカーの応答が約{1}秒" +
                     "ありません。放棄して約{2}秒後に再起動します。" +
-                    "その項目は前回値を表示中です。" -f $section,
+                    "その項目は前回値を表示中です。") -f $section,
                     [Math]::Round(($now -
                         [DateTime]$status.HeartbeatUtc
                     ).TotalSeconds), $backoff) `
                     -ForegroundColor Yellow
             } else {
-            Write-Host ("[cim] {0} のCIM取得が約{1}秒固まっている" +
+            Write-Host (("[cim] {0} のCIM取得が約{1}秒固まっている" +
                 "ため、ワーカーを放棄して約{2}秒後に再起動します。" +
-                "その項目は前回値を表示中です。" -f $section,
+                "その項目は前回値を表示中です。") -f $section,
                 [Math]::Round($inFlightSec), $backoff) `
                 -ForegroundColor Yellow
             }
@@ -7971,8 +8181,8 @@ function Test-CimWorkersAlive {
                     $entry.PowerShell.InvocationStateInfo.Reason
                 if ($reasonObject) { $reason = $reasonObject.Message }
             } catch { }
-            Write-Host ("[cim] {0} ワーカーが停止しました" +
-                "（約{1}秒後に再起動）: {2}" -f $section, $backoff,
+            Write-Host (("[cim] {0} ワーカーが停止しました" +
+                "（約{1}秒後に再起動）: {2}") -f $section, $backoff,
                 $reason) -ForegroundColor Yellow
         }
         try {
@@ -8063,8 +8273,8 @@ function Test-DiskMapWorkersAlive {
         if ($entry -and $entry.State -eq "scanning" -and
             $entry.HeartbeatUtc -and
             ($now - [DateTime]$entry.HeartbeatUtc).TotalSeconds -gt 120) {
-            Write-Host ("[diskmap] {0}: 走査の進捗が120秒以上" +
-                "止まっているため放棄します。" -f $letter) `
+            Write-Host (("[diskmap] {0}: 走査の進捗が120秒以上" +
+                "止まっているため放棄します。") -f $letter) `
                 -ForegroundColor Yellow
             try {
                 [void]$worker.PowerShell.BeginStop($null, $null)
@@ -8143,8 +8353,8 @@ function Test-SearchIndexWorkerAlive {
     $restart.Consecutive = [int]$restart.Consecutive + 1
     $restart.Pending = $true
     $restart.DueUtc = $now.AddSeconds($backoff)
-    Write-Host ("[search] インデックスワーカーを放棄して" +
-        "約{0}秒後に再起動します。" -f $backoff) `
+    Write-Host (("[search] インデックスワーカーを放棄して" +
+        "約{0}秒後に再起動します。") -f $backoff) `
         -ForegroundColor Yellow
     try {
         [void]$script:SearchWorker.PowerShell.BeginStop($null, $null)
@@ -8468,8 +8678,8 @@ try {
                                 $script:SharedState.FastBreadcrumb.Phase,
                                 $script:SharedState.FastBreadcrumb.Counter
                         }
-                        Write-Host ("[summary] cycle={0}ms " +
-                            "snapshotAge={1}ms mode={2} ages: {3}{4}" -f
+                        Write-Host (("[summary] cycle={0}ms " +
+                            "snapshotAge={1}ms mode={2} ages: {3}{4}") -f
                             $script:SharedState.CollectorCycleMs,
                             (Get-SnapshotAgeMs),
                             $script:SharedState.CollectionMode,
@@ -8654,9 +8864,9 @@ try {
                                         ": $($secDetail.reason)"
                                 }
                             } else {
-                                $secText = ("{0}=pending: " +
+                                $secText = (("{0}=pending: " +
                                     "高速取得の解決待ち" +
-                                    "（CIM取得で代替中）" -f
+                                    "（CIM取得で代替中）") -f
                                     $secName)
                             }
                             [void]$detailParts.Add($secText)
@@ -8732,7 +8942,7 @@ try {
                                     $cimEntry = $script:SharedState.CimStatus[$sectionName]
                                 }
                                 if ($cimEntry) {
-                                    "{0}: streak={1} lastFetchAgeMs={2} inFlightAgeMs={3} heartbeatAgeMs={4} error={5}" -f $sectionName, $cimEntry.ErrorStreak, $(if ($cimEntry.LastFetchUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.LastFetchUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.InFlightSinceUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.InFlightSinceUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.HeartbeatUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.HeartbeatUtc).TotalMilliseconds) } else { "null" }), $cimEntry.Error
+                                    "{0}: streak={1} lastFetchAgeMs={2} inFlightAgeMs={3} heartbeatAgeMs={4} lastFetchDurationMs={5} error={6}" -f $sectionName, $cimEntry.ErrorStreak, $(if ($cimEntry.LastFetchUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.LastFetchUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.InFlightSinceUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.InFlightSinceUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.HeartbeatUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.HeartbeatUtc).TotalMilliseconds) } else { "null" }), $(if ($null -ne $cimEntry.LastFetchDurationMs) { [long]$cimEntry.LastFetchDurationMs } else { "null" }), $cimEntry.Error
                                 } else {
                                     "{0}: (未開始)" -f $sectionName
                                 }
@@ -8751,6 +8961,9 @@ try {
                         collectorCycleMaxMs = $script:SharedState.CollectorCycleMaxMs
                         collectorJsonMs = $script:SharedState.CollectorJsonMs
                         collectorJsonMaxMs = $script:SharedState.CollectorJsonMaxMs
+                        collectorJsonFallbacks = [long]$script:SharedState.CollectorJsonFallbacks
+                        collectorLastJsonError = $script:SharedState.CollectorLastJsonError
+                        collectorPhaseMs = $script:SharedState.CollectorPhaseMs
                         snapshotBytes = $script:SharedState.SnapshotBytes
                         fastReaderLastRestartReason = $script:SharedState.FastReaderLastRestartReason
                         collectorLastPublishAgeMs = Get-SnapshotAgeMs
@@ -8779,7 +8992,8 @@ try {
                         consecutiveWatchdogRestarts = [int]$script:SharedState.ConsecutiveWatchdogRestarts
                         refresherWorkerRestarts = [int]$script:RefreshState.WorkerRestarts
                         asyncLastCompletedAgeMs = $asyncCompletedAgeMs
-                    } | ConvertTo-Json -Depth 4 -Compress
+                    }
+                    $body = ConvertTo-FastJson -Value $body
                     Send-Response -Context $context -StatusCode 200 `
                         -ContentType "application/json; charset=utf-8" `
                         -Body $body -Origin $origin
@@ -8871,7 +9085,8 @@ try {
                                 skippedDirs = $skippedDirs
                                 error       = $errorText
                                 tree        = $null
-                            } | ConvertTo-Json -Depth 6 -Compress
+                            }
+                            $body = ConvertTo-FastJson -Value $body
                             Send-Response -Context $context `
                                 -StatusCode 200 `
                                 -ContentType "application/json; charset=utf-8" `
@@ -8893,17 +9108,18 @@ try {
                         $limit = [Math]::Max(1,
                             [Math]::Min(1000, $parsedLimit))
                     }
-                    $body = Get-SearchResponse -Query $searchQuery `
-                        -Limit $limit |
-                        ConvertTo-Json -Depth 6 -Compress
+                    $script:SharedState.SearchBuildRequested = $true
+                    $body = ConvertTo-FastJson -Value (
+                        Get-SearchResponse -Query $searchQuery `
+                            -Limit $limit)
                     Send-Response -Context $context -StatusCode 200 `
                         -ContentType "application/json; charset=utf-8" `
                         -Body $body -Origin $origin
                 }
                 "/api/search/status" {
                     Test-SearchIndexWorkerAlive
-                    $body = Get-SearchStatusObject |
-                        ConvertTo-Json -Depth 6 -Compress
+                    $body = ConvertTo-FastJson -Value (
+                        Get-SearchStatusObject)
                     Send-Response -Context $context -StatusCode 200 `
                         -ContentType "application/json; charset=utf-8" `
                         -Body $body -Origin $origin
@@ -8917,8 +9133,8 @@ try {
                         $script:SharedState.SearchState.State =
                             "indexing"
                     }
-                    $body = Get-SearchStatusObject |
-                        ConvertTo-Json -Depth 6 -Compress
+                    $body = ConvertTo-FastJson -Value (
+                        Get-SearchStatusObject)
                     Send-Response -Context $context -StatusCode 200 `
                         -ContentType "application/json; charset=utf-8" `
                         -Body $body -Origin $origin
@@ -8930,8 +9146,8 @@ try {
                     $days = 30
                     $parsedDays = ConvertTo-IntOrNull $daysParam
                     if ($null -ne $parsedDays) { $days = $parsedDays }
-                    $body = Get-HistoryResponseObject -Days $days |
-                        ConvertTo-Json -Depth 6 -Compress
+                    $body = ConvertTo-FastJson -Value (
+                        Get-HistoryResponseObject -Days $days)
                     Send-Response -Context $context -StatusCode 200 `
                         -ContentType "application/json; charset=utf-8" `
                         -Body $body -Origin $origin
