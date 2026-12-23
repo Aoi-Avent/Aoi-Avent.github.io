@@ -57,7 +57,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.8.0"
+$AgentVersion = "1.8.1"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -1951,8 +1951,13 @@ function Invoke-FastReaderLoop {
     # just switched on, and a normal startup reaches fast mode
     # within a few cycles instead of a 60s serial penalty.
     try {
+        # v1.8.1: volatile producers run at Normal priority.
+        # Scan/index jobs are Lowest + duty-cycled (see
+        # Wait-HeavyJobTurn); when everything was BelowNormal,
+        # the tight scan/index loops starved this reader and
+        # the CIM workers for tens of seconds on the real PC.
         [System.Threading.Thread]::CurrentThread.Priority =
-            [System.Threading.ThreadPriority]::BelowNormal
+            [System.Threading.ThreadPriority]::Normal
     } catch { }
     $order = @("memory", "cpu", "system", "disk", "network")
     $enabled = @{}
@@ -4089,18 +4094,39 @@ function Apply-LhmDiskTemperatures {
         if ([string]::IsNullOrEmpty($hardware)) { continue }
         if (-not $groups.ContainsKey($hardware)) {
             $groups[$hardware] = @{
-                Hardware = $hardware
-                TempC    = $null
-                UsedPct  = $null
-                TotalGB  = $null
+                Hardware  = $hardware
+                TempC     = $null
+                TempExact = $null
+                TempOther = $null
+                UsedPct   = $null
+                TotalGB   = $null
             }
         }
         $group = $groups[$hardware]
         if ($item.type -eq "Temperature" -and
             $item.name -match "Temperature|温度" -and
             $null -ne $item.value) {
+            # v1.8.1: NVMe devices expose several temperature
+            # sensors (composite, sensor #2, warning/critical
+            # thresholds such as 85C). Last-wins picked the
+            # threshold. Prefer the exact "Temperature"/"温度"
+            # sensor, exclude threshold-ish names, and take
+            # the minimum of the rest.
             $v = [double]$item.value
-            if ($v -gt 0 -and $v -lt 90) { $group.TempC = $v }
+            $sensorName = [string]$item.name
+            if ($v -gt 0 -and $v -lt 90 -and
+                $sensorName -notmatch
+                    "Warning|Critical|Threshold|上限|警告|限界") {
+                if ($sensorName -match
+                        "^\s*(Temperature|温度)\s*$") {
+                    if ($null -eq $group.TempExact) {
+                        $group.TempExact = $v
+                    }
+                } elseif ($null -eq $group.TempOther -or
+                        $v -lt $group.TempOther) {
+                    $group.TempOther = $v
+                }
+            }
         }
         if ($item.name -match "Used Space|使用率|使用領域" -and
             $null -ne $item.value -and $item.unit -eq "%") {
@@ -4113,6 +4139,10 @@ function Apply-LhmDiskTemperatures {
     }
     $candidates = New-Object System.Collections.ArrayList
     foreach ($group in @($groups.Values)) {
+        $group.TempC = $group.TempExact
+        if ($null -eq $group.TempC) {
+            $group.TempC = $group.TempOther
+        }
         if ($null -eq $group.TempC) { continue }
         if ($group.Hardware -match
             "CPU|Intel|AMD|NVIDIA|GeForce|Radeon|GPU|Motherboard|マザーボード") {
@@ -4786,6 +4816,7 @@ function Get-MetricsJson {
                 totalBytes   = $disk.sizeBytes
                 freePercent  = $freePercent
                 temperatureC = $disk.temperatureC
+                temperatureSource = $disk.temperatureSource
                 wearPercent  = $disk.wearPercent
                 health       = $disk.health
                 powerOnHours = $disk.powerOnHours
@@ -4818,7 +4849,6 @@ function Get-MetricsJson {
         $uptimeSec = [long][Math]::Max(0, ($now - $systemInfo.BootTime).TotalSeconds)
     }
 
-    $stopwatch.Stop()
     $sectionTotal = $breakdown.cpuMs + $breakdown.memoryMs +
         $breakdown.gpuMs + $breakdown.networkMs + $breakdown.diskMs +
         $breakdown.processMs + $breakdown.systemMs +
@@ -4947,7 +4977,11 @@ function Get-MetricsJson {
             port         = $Port
             intervalMs   = $script:IntervalMs
             startedAt    = $script:StartedAt
-            collectionMs = [long]$stopwatch.ElapsedMilliseconds
+            # Placeholder: replaced after ConvertTo-Json so the
+            # reported collection time includes serialization
+            # (v1.8.0 stopped the watch before it, hiding the
+            # real collector cycle length).
+            collectionMs = "__COLLECTION_MS__"
             collectionBreakdown = $breakdown
             collectionMode = $collectionMode
             fastPath     = $script:FastPathMap
@@ -4972,6 +5006,9 @@ function Get-MetricsJson {
     }
 
     $json = $metrics | ConvertTo-Json -Depth 8 -Compress
+    $totalMs = [long]$stopwatch.ElapsedMilliseconds
+    $json = $json.Replace('"collectionMs":"__COLLECTION_MS__"',
+        '"collectionMs":' + [string]$totalMs)
     return $json
 }
 
@@ -5070,7 +5107,7 @@ function Invoke-CollectorLoop {
     # this loop exits instead of fighting it.
     try {
         [System.Threading.Thread]::CurrentThread.Priority =
-            [System.Threading.ThreadPriority]::BelowNormal
+            [System.Threading.ThreadPriority]::Normal
     } catch { }
     $myGeneration = $CollectorGeneration
     while (-not $script:SharedState.Stop -and
@@ -5186,7 +5223,7 @@ function Invoke-CimWorkerLoop {
     param([string]$Section)
     try {
         [System.Threading.Thread]::CurrentThread.Priority =
-            [System.Threading.ThreadPriority]::BelowNormal
+            [System.Threading.ThreadPriority]::Normal
     } catch { }
     $jobKeys = @($Section)
     if ($Section -eq "disk") {
@@ -5222,7 +5259,32 @@ function Invoke-CimWorkerLoop {
                 $fastFresh = $true
             }
         } catch { }
+        # Defensive (v1.8.1): if the published volatile value is
+        # stale, query via CIM even when FastRows look fresh --
+        # the store is what the UI sees.
+        if ($fastFresh) {
+            try {
+                $storeKey = $Section
+                if ($Section -eq "disk") {
+                    $storeKey = "diskFormatted"
+                }
+                if ($script:SharedState.Volatile.ContainsKey(
+                        $storeKey)) {
+                    $volatileEntry =
+                        $script:SharedState.Volatile[$storeKey]
+                    if ($volatileEntry.ReadUtc -and
+                        ([DateTime]::UtcNow -
+                            [DateTime]$volatileEntry.ReadUtc
+                        ).TotalMilliseconds -gt 3000) {
+                        $fastFresh = $false
+                    }
+                } else {
+                    $fastFresh = $false
+                }
+            } catch { }
+        }
         if (-not $fastFresh) {
+            $fetchStartUtc = [DateTime]::UtcNow
             $watch = [System.Diagnostics.Stopwatch]::StartNew()
             try {
                 Set-CimStatus -Section $Section `
@@ -5273,6 +5335,28 @@ function Invoke-CimWorkerLoop {
                         $fastDelivered = $true
                     }
                 } catch { }
+                # Never overwrite a volatile value published
+                # after this fetch started (fresher fast read).
+                if (-not $fastDelivered) {
+                    try {
+                        $storeKey2 = $Section
+                        if ($Section -eq "disk") {
+                            $storeKey2 = "diskFormatted"
+                        }
+                        if ($script:SharedState.Volatile.ContainsKey(
+                                $storeKey2)) {
+                            $currentEntry =
+                                $script:SharedState.Volatile[$storeKey2]
+                            if ($currentEntry.ReadUtc -and
+                                [DateTime]$currentEntry.ReadUtc -gt
+                                    $fetchStartUtc -and
+                                $currentEntry.Source -eq
+                                    "performance-counter") {
+                                $fastDelivered = $true
+                            }
+                        }
+                    } catch { }
+                }
                 if ($fastDelivered) {
                     $errorStreak = 0
                     $lastFetchUtc = [DateTime]::UtcNow
@@ -5335,6 +5419,40 @@ function Invoke-CimWorkerLoop {
             Start-Sleep -Milliseconds $slice
             $slept += $slice
         }
+    }
+}
+
+function Wait-HeavyJobTurn {
+    # Duty-cycle gate for the heavy background walks (disk map
+    # scan, search index build), v1.8.1. Called at each progress
+    # tick (~500ms of work): always yields briefly, and while
+    # any volatile section is stale (>1.5s) waits in slices
+    # until it recovers (max ~2s), so scanning/indexing can
+    # never starve the 500ms volatile producers again. On the
+    # real PC v1.8.0 let both walks run flat-out at the same
+    # priority as the producers and cpu/memory/network/disk
+    # values froze for 38-178s.
+    Start-Sleep -Milliseconds 80
+    $deadline = [DateTime]::UtcNow.AddSeconds(2)
+    while ([DateTime]::UtcNow -lt $deadline -and
+           -not $script:SharedState.Stop) {
+        $stale = $false
+        foreach ($key in @("cpu", "memory", "network",
+                "diskFormatted")) {
+            try {
+                if ($script:SharedState.Volatile.ContainsKey($key)) {
+                    $entry = $script:SharedState.Volatile[$key]
+                    if ($entry.ReadUtc -and
+                        ([DateTime]::UtcNow -
+                            [DateTime]$entry.ReadUtc
+                        ).TotalMilliseconds -gt 1500) {
+                        $stale = $true
+                    }
+                }
+            } catch { }
+        }
+        if (-not $stale) { return }
+        Start-Sleep -Milliseconds 100
     }
 }
 
@@ -5461,7 +5579,7 @@ function Invoke-DiskMapScan {
     param([string]$Drive)
     try {
         [System.Threading.Thread]::CurrentThread.Priority =
-            [System.Threading.ThreadPriority]::BelowNormal
+            [System.Threading.ThreadPriority]::Lowest
     } catch { }
     $letter = $Drive.ToUpperInvariant()
     $entry = $script:SharedState.DiskMaps[$letter]
@@ -5588,6 +5706,7 @@ function Invoke-DiskMapScan {
                 }
                 $entry.SkippedDirs = $skipped
                 $entry.HeartbeatUtc = [DateTime]::UtcNow
+                Wait-HeavyJobTurn
             }
         }
         Complete-DiskMapNode -Node $root
@@ -6012,14 +6131,18 @@ function Build-SearchIndex {
     # worker runspace at low priority; progress and heartbeat go
     # to shared state. Reparse points are not followed.
     $state = $script:SharedState.SearchState
-    $paths = New-Object System.Collections.ArrayList
-    $sizes = New-Object System.Collections.ArrayList
-    $ticks = New-Object System.Collections.ArrayList
-    $isDir = New-Object System.Collections.ArrayList
+    # Typed lists: ArrayList boxes every long/bool, which at
+    # ~1M entries means heavy GC pressure shared with the
+    # volatile producers (v1.8.1).
+    $paths = New-Object 'System.Collections.Generic.List[string]'
+    $sizes = New-Object 'System.Collections.Generic.List[long]'
+    $ticks = New-Object 'System.Collections.Generic.List[long]'
+    $isDir = New-Object 'System.Collections.Generic.List[bool]' 
     $fileTotal = [long]0
     $dirTotal = [long]0
     $skipped = [long]0
     $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $partialPublishUtc = [DateTime]::UtcNow
     foreach ($drive in @([System.IO.DriveInfo]::GetDrives())) {
         try {
             if (-not $drive.IsReady) { continue }
@@ -6044,11 +6167,10 @@ function Build-SearchIndex {
             try {
                 foreach ($file in $dir.EnumerateFiles()) {
                     try {
-                        [void]$paths.Add($file.FullName)
-                        [void]$sizes.Add([long]$file.Length)
-                        [void]$ticks.Add(
-                            $file.LastWriteTimeUtc.Ticks)
-                        [void]$isDir.Add($false)
+                        $paths.Add($file.FullName)
+                        $sizes.Add([long]$file.Length)
+                        $ticks.Add($file.LastWriteTimeUtc.Ticks)
+                        $isDir.Add($false)
                         $fileTotal++
                     } catch {
                         $skipped++
@@ -6064,11 +6186,10 @@ function Build-SearchIndex {
                                 [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
                             continue
                         }
-                        [void]$paths.Add($sub.FullName)
-                        [void]$sizes.Add([long]0)
-                        [void]$ticks.Add(
-                            $sub.LastWriteTimeUtc.Ticks)
-                        [void]$isDir.Add($true)
+                        $paths.Add($sub.FullName)
+                        $sizes.Add([long]0)
+                        $ticks.Add($sub.LastWriteTimeUtc.Ticks)
+                        $isDir.Add($true)
                         $stack.Push($sub)
                     } catch {
                         $skipped++
@@ -6085,10 +6206,51 @@ function Build-SearchIndex {
                     currentPath = $dir.FullName
                 }
                 $state.HeartbeatUtc = [DateTime]::UtcNow
+                # Publish a partial index about every 20s so
+                # search works while the full walk continues
+                # (USB HDDs can take many minutes).
+                if (([DateTime]::UtcNow -
+                        $partialPublishUtc).TotalSeconds -ge 20 -and
+                    $paths.Count -gt 0) {
+                    $partialPublishUtc = [DateTime]::UtcNow
+                    try {
+                        $partialPaths = $paths.ToArray()
+                        $partialLower = $null
+                        if (Initialize-NativeHelper) {
+                            $partialLower =
+                                [AoiMonitorNative]::ToLowerArray(
+                                    $partialPaths)
+                        } else {
+                            $partialLower =
+                                [string[]]::new(
+                                    $partialPaths.Length)
+                            for ($i = 0;
+                                    $i -lt $partialPaths.Length;
+                                    $i++) {
+                                $partialLower[$i] =
+                                    $partialPaths[$i].
+                                        ToLowerInvariant()
+                            }
+                        }
+                        $state.Index = @{
+                            Paths      = $partialPaths
+                            PathsLower = $partialLower
+                            Sizes      = $sizes.ToArray()
+                            Ticks      = $ticks.ToArray()
+                            IsDir      = $isDir.ToArray()
+                            Count      = $partialPaths.Length
+                            IndexedAt  = $null
+                            Partial    = $true
+                            Skipped    = $skipped
+                        }
+                        $state.Count = $partialPaths.Length
+                    } catch { }
+                }
+                Wait-HeavyJobTurn
             }
         }
     }
-    $pathArray = [string[]]$paths.ToArray([string])
+    $pathArray = $paths.ToArray()
     $pathsLower = $null
     if (Initialize-NativeHelper) {
         $pathsLower = [AoiMonitorNative]::ToLowerArray($pathArray)
@@ -6101,9 +6263,10 @@ function Build-SearchIndex {
     return @{
         Paths      = $pathArray
         PathsLower = $pathsLower
-        Sizes      = [long[]]$sizes.ToArray([long])
-        Ticks      = [long[]]$ticks.ToArray([long])
-        IsDir      = [bool[]]$isDir.ToArray([bool])
+        Sizes      = $sizes.ToArray()
+        Ticks      = $ticks.ToArray()
+        IsDir      = $isDir.ToArray()
+        Partial    = $false
         Count      = $pathArray.Length
         IndexedAt  = (Get-Date).ToString("o")
         Skipped    = $skipped
@@ -6117,7 +6280,7 @@ function Invoke-SearchIndexLoop {
     # rebuilds on request.
     try {
         [System.Threading.Thread]::CurrentThread.Priority =
-            [System.Threading.ThreadPriority]::BelowNormal
+            [System.Threading.ThreadPriority]::Lowest
     } catch { }
     $state = $script:SharedState.SearchState
     try {
@@ -6257,9 +6420,11 @@ function Invoke-IndexSearch {
             -IsDir ([bool]$Index.IsDir[$index])))
     }
     return [ordered]@{
-        state     = "ready"
+        state     = $(if ($Index.Partial) { "indexing" }
+                      else { "ready" })
         source    = "index"
         indexedAt = $Index.IndexedAt
+        partial   = [bool]$Index.Partial
         total     = $total
         truncated = [bool]($total -gt $results.Count)
         results   = @($results.ToArray())
@@ -6324,12 +6489,22 @@ function Get-SearchStatusObject {
     if ($statusState -eq "unavailable" -and $source) {
         $statusState = "ready"
     }
+    $countValue = [long]$state.Count
+    if ($statusState -eq "indexing" -and $state.Progress) {
+        # v1.8.1: show live progress count; v1.8.0 kept
+        # reporting the old index count (0 on first build),
+        # so the UI looked stuck at 0 forever.
+        $countValue = [long]$state.Progress.files +
+            [long]$state.Progress.dirs
+    }
     return [ordered]@{
         state               = $statusState
         source              = $source
         indexedAt           = $state.IndexedAt
-        count               = [long]$state.Count
+        count               = $countValue
         progress            = $state.Progress
+        partial             = [bool]($state.Index -and
+                                $state.Index.Partial)
         everythingAvailable = [bool]$everything
         error               = $state.Error
     }
@@ -6371,7 +6546,10 @@ function Get-DiskAlerts {
         }
         $message = ("{0} の空き容量が {1}%（{2} GB）です" -f
             $label, [Math]::Round($freePercent, 1),
-            [Math]::Round([double]$disk.freeBytes / 1e9, 1))
+            # GiB, matching the UI card's fmtBytes (1024^3);
+            # v1.8.0 divided by 1e9 so the banner disagreed
+            # with the card for the same byte count.
+            [Math]::Round([double]$disk.freeBytes / 1073741824.0, 1))
         [void]$alerts.Add([ordered]@{
             drive   = $label
             level   = $level
@@ -6402,14 +6580,32 @@ function Load-HistoryCache {
 function Invoke-HistoryLoop {
     try {
         [System.Threading.Thread]::CurrentThread.Priority =
-            [System.Threading.ThreadPriority]::BelowNormal
+            [System.Threading.ThreadPriority]::Lowest
     } catch { }
     Load-HistoryCache
     $lastPruneUtc = [DateTime]::MinValue
     $nextRecordUtc = [DateTime]::UtcNow
+    $loopStartUtc = [DateTime]::UtcNow
+    $firstRecordDone = $false
     while (-not $script:SharedState.Stop) {
         if ([DateTime]::UtcNow -ge $nextRecordUtc) {
             $summary = $script:SharedState.DiskSummary
+            # v1.8.1: the first record used to race producer
+            # startup and could capture a fallback temperature
+            # (C: 85C from a threshold sensor while the card
+            # later showed smartctl 42C). Wait until every
+            # lettered disk has a temperature, max 60s.
+            if (-not $firstRecordDone -and $summary -and
+                ([DateTime]::UtcNow -
+                    $loopStartUtc).TotalSeconds -lt 60) {
+                $missingTemp = @(@($summary) | Where-Object {
+                    $_.letter -and $null -eq $_.temperatureC })
+                if ($missingTemp.Count -gt 0) {
+                    $nextRecordUtc =
+                        [DateTime]::UtcNow.AddSeconds(5)
+                    $summary = $null
+                }
+            }
             if ($summary -and @($summary).Count -gt 0) {
                 try {
                     $nowText = (Get-Date).ToString("o")
@@ -6424,6 +6620,7 @@ function Invoke-HistoryLoop {
                             totalBytes     = $disk.totalBytes
                             freePercent    = $disk.freePercent
                             temperatureC   = $disk.temperatureC
+                            temperatureSource = $disk.temperatureSource
                             wearPercent    = $disk.wearPercent
                             health         = $disk.health
                             powerOnHours   = $disk.powerOnHours
@@ -6484,6 +6681,7 @@ function Invoke-HistoryLoop {
                     $script:SharedState.HistoryState.LastRecordUtc =
                         [DateTime]::UtcNow
                     $script:SharedState.HistoryState.Error = $null
+                    $firstRecordDone = $true
                     $nextRecordUtc =
                         [DateTime]::UtcNow.AddHours(1)
                 } catch {
@@ -6965,7 +7163,7 @@ function Test-FastReaderAlive {
         $ageSec = ($now - [DateTime]$breadcrumb.SinceUtc).TotalSeconds
         # Category resolution may enumerate the whole catalog;
         # give it longer than a plain counter read.
-        $limitSec = 6
+        $limitSec = 3.5
         if ($breadcrumb.Phase -eq "resolve") { $limitSec = 30 }
         if ($ageSec -gt $limitSec) {
             $hangSection = [string]$breadcrumb.Section
@@ -6997,7 +7195,8 @@ function Test-FastReaderAlive {
         return
     }
     $backoff = Get-BackoffSeconds `
-        -Consecutive $script:FastReaderConsecutiveRestarts
+        -Consecutive $script:FastReaderConsecutiveRestarts `
+        -CapSeconds 30
     $script:FastReaderConsecutiveRestarts =
         [int]$script:FastReaderConsecutiveRestarts + 1
     $script:FastReaderRestartPending = $true
@@ -7113,8 +7312,9 @@ function New-AgentWorker {
 }
 
 function Get-BackoffSeconds {
-    param([int]$Consecutive)
-    return [Math]::Min(60, [Math]::Pow(2, $Consecutive + 1))
+    param([int]$Consecutive, [int]$CapSeconds = 60)
+    return [Math]::Min($CapSeconds,
+        [Math]::Pow(2, $Consecutive + 1))
 }
 
 $script:CimWorkers = @{}
@@ -7192,9 +7392,10 @@ function Test-CimWorkersAlive {
             $inFlightSec = ($now -
                 [DateTime]$status.InFlightSinceUtc).TotalSeconds
         }
-        $hung = ($null -ne $inFlightSec -and $inFlightSec -gt 20)
+        $hung = ($null -ne $inFlightSec -and $inFlightSec -gt 8)
         if (-not $dead -and -not $hung) { continue }
-        $backoff = Get-BackoffSeconds -Consecutive $restart.Consecutive
+        $backoff = Get-BackoffSeconds `
+            -Consecutive $restart.Consecutive -CapSeconds 15
         $restart.Consecutive = [int]$restart.Consecutive + 1
         $restart.Pending = $true
         $restart.DueUtc = $now.AddSeconds($backoff)

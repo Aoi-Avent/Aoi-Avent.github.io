@@ -2129,13 +2129,17 @@ async function runSearch() {
 async function reindexSearch() {
   const sr = monTools.search;
   if (monitorDemo) {
-    sr.status = { state: "indexing", source: "index", indexedAt: null, count: 0, progress: 0 };
+    sr.status = { state: "indexing", source: "index", indexedAt: null, count: 0,
+      progress: { files: 0, dirs: 0, currentPath: "C:\\" } };
     updateSearchUI();
     clearInterval(sr.demoTimer);
+    let demoPct = 0;
     sr.demoTimer = setInterval(() => {
-      sr.status.progress = Math.min(100, (sr.status.progress || 0) + 34);
-      sr.status.count = Math.round(482913 * sr.status.progress / 100);
-      if (sr.status.progress >= 100) {
+      demoPct = Math.min(100, demoPct + 34);
+      sr.status.count = Math.round(482913 * demoPct / 100);
+      sr.status.progress = { files: sr.status.count, dirs: Math.round(sr.status.count / 12),
+        currentPath: "D:\\SteamLibrary" };
+      if (demoPct >= 100) {
         clearInterval(sr.demoTimer);
         sr.status = { state: "ready", source: "index",
           indexedAt: new Date().toISOString(), count: 482913, progress: null };
@@ -2164,8 +2168,12 @@ function updateSearchUI() {
   if (sr.error) {
     status.innerHTML = `<span class="err">${toolErrText(sr.error)}</span>`;
   } else if (st && st.state === "indexing") {
-    status.textContent = `インデックス構築中… ${st.count != null ? Number(st.count).toLocaleString() + " 件" : ""}` +
-      (st.progress != null ? `（${Math.round(st.progress)}%）` : "") + " 完了後に検索できます。";
+    const prog = (st.progress && typeof st.progress === "object") ? st.progress : null;
+    const progCount = prog ? (Number(prog.files || 0) + Number(prog.dirs || 0)) : null;
+    const shownCount = progCount != null && progCount > 0 ? progCount : st.count;
+    status.textContent = `インデックス構築中… ${shownCount != null ? Number(shownCount).toLocaleString() + " 件" : ""}` +
+      (prog && prog.currentPath ? `（${prog.currentPath}）` : "") +
+      (st.partial ? " 構築済み分で検索できます。" : " 完了後に検索できます。");
   } else if (st && st.state === "unavailable") {
     status.textContent = "検索インデックスが利用できません。「インデックス再構築」で作成できます。";
   } else if (d) {
@@ -2173,6 +2181,7 @@ function updateSearchUI() {
       (d.truncated ? `（先頭 ${(d.results || []).length} 件を表示）` : "") +
       ` ・ ${searchSourceLabel(d.source)}` +
       (d.indexedAt ? " ・ インデックス " + fmtDateTime(d.indexedAt) : "") +
+      (d.partial ? " ・ 構築中の部分インデックス" : "") +
       (monitorDemo ? "（デモ）" : "");
   } else if (st) {
     status.textContent = `${searchSourceLabel(st.source)} ・ ${st.count != null ? Number(st.count).toLocaleString() + " 件" : ""}` +
@@ -2251,7 +2260,7 @@ function drawHistoryCharts() {
       .sort((a, b) => new Date(a.t) - new Date(b.t))
       .filter((r) => r.freePercent != null);
     const w = cv.clientWidth, h = cv.clientHeight;
-    if (!w || !h || recs.length < 2) return;
+    if (!w || !h || recs.length < 1) return;
     const dpr = window.devicePixelRatio || 1;
     cv.width = w * dpr; cv.height = h * dpr;
     const ctx = cv.getContext("2d");
@@ -2262,7 +2271,8 @@ function drawHistoryCharts() {
     const pad = Math.max((hi - lo) * 0.15, 1);
     lo = Math.max(0, lo - pad); hi = Math.min(100, hi + pad);
     if (hi - lo < 2) hi = lo + 2;
-    const X = (i) => 4 + i / (recs.length - 1) * (w - 8);
+    const X = (i) => recs.length === 1 ? w / 2
+      : 4 + i / (recs.length - 1) * (w - 8);
     const Y = (v) => h - 4 - (v - lo) / (hi - lo) * (h - 10);
     ctx.font = "9.5px sans-serif"; ctx.textBaseline = "top";
     [[th.warnFreePercent, "#f0a500", "警告"], [th.critFreePercent, "#e04a2e", "重大"]]
@@ -2273,14 +2283,20 @@ function drawHistoryCharts() {
         ctx.setLineDash([]); ctx.fillStyle = color;
         ctx.fillText(label + " " + v + "%", 4, Y(v) + 1);
       });
-    ctx.beginPath();
-    recs.forEach((r, i) => i === 0 ? ctx.moveTo(X(i), Y(r.freePercent)) : ctx.lineTo(X(i), Y(r.freePercent)));
-    ctx.strokeStyle = rpg() ? "#9fd0ff" : "#2f5fe0"; ctx.lineWidth = 1.8; ctx.stroke();
-    ctx.lineTo(X(recs.length - 1), h); ctx.lineTo(X(0), h); ctx.closePath();
-    ctx.fillStyle = rpg() ? "rgba(120,180,255,.18)" : "rgba(47,95,224,.14)"; ctx.fill();
+    if (recs.length >= 2) {
+      ctx.beginPath();
+      recs.forEach((r, i) => i === 0 ? ctx.moveTo(X(i), Y(r.freePercent)) : ctx.lineTo(X(i), Y(r.freePercent)));
+      ctx.strokeStyle = rpg() ? "#9fd0ff" : "#2f5fe0"; ctx.lineWidth = 1.8; ctx.stroke();
+      ctx.lineTo(X(recs.length - 1), h); ctx.lineTo(X(0), h); ctx.closePath();
+      ctx.fillStyle = rpg() ? "rgba(120,180,255,.18)" : "rgba(47,95,224,.14)"; ctx.fill();
+    }
     const last = recs[recs.length - 1];
     ctx.fillStyle = rpg() ? "#f3d97b" : "#215dc6";
-    ctx.beginPath(); ctx.arc(X(recs.length - 1), Y(last.freePercent), 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(X(recs.length - 1), Y(last.freePercent), recs.length === 1 ? 4 : 3, 0, Math.PI * 2); ctx.fill();
+    if (recs.length === 1) {
+      ctx.fillStyle = rpg() ? "#f3d97b" : "#215dc6";
+      ctx.fillText(fmtPct(last.freePercent, 1), Math.min(w - 34, X(0) + 7), Math.max(1, Y(last.freePercent) - 5));
+    }
     ctx.fillText(fmtPct(hi, 0), w - 30, 1);
     ctx.fillText(fmtPct(lo, 0), w - 30, h - 12);
   });
