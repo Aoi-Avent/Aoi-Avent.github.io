@@ -23,6 +23,15 @@ param(
     # Internal: set when this script is re-invoked inside a background
     # refresh runspace (stale-while-revalidate cache producer).
     [switch]$RefreshWorker,
+    # Internal: set when this script is re-invoked inside the
+    # dedicated fast-path reader runspace (v1.7.2). That runspace
+    # owns all PerformanceCounter resolution/creation/NextValue
+    # work so a blocking counter can never stall the collector.
+    [switch]$FastReaderWorker,
+    # Internal: fast reader generation; only the current
+    # generation may publish rows/breadcrumbs, so an abandoned
+    # reader that wakes up late cannot fight its replacement.
+    [int]$FastReaderGeneration = 0,
     # Internal: collector generation. Only the collector whose
     # generation matches SharedState.ActiveGeneration may publish;
     # a superseded (watchdog-abandoned) collector exits instead of
@@ -31,7 +40,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.7.1"
+$AgentVersion = "1.7.2"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -63,6 +72,15 @@ if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
         WatchdogRestarts  = 0
         ConsecutiveWatchdogRestarts = 0
         LastWatchdogRestartUtc = $null
+        FastRows          = [hashtable]::Synchronized(@{})
+        FastDisabled      = [hashtable]::Synchronized(@{})
+        FastBreadcrumb    = $null
+        FastDetailObject  = $null
+        FastReaderAvailable = $null
+        FastReaderHeartbeatUtc = $null
+        FastReaderRestarts = 0
+        LastFastHang      = $null
+        FastReaderGeneration = 0
     })
 }
 # Stale-while-revalidate refresh state, shared between the HTTP process,
@@ -101,7 +119,14 @@ foreach ($pair in @(
     @("CollectionMode", $null), @("FastPath", $null), @("PoolState", $null),
     @("FastPathDetail", $null),
     @("WatchdogRestarts", 0), @("ConsecutiveWatchdogRestarts", 0),
-    @("LastWatchdogRestartUtc", $null))) {
+    @("LastWatchdogRestartUtc", $null),
+    @("FastRows", [hashtable]::Synchronized(@{})),
+    @("FastDisabled", [hashtable]::Synchronized(@{})),
+    @("FastBreadcrumb", $null), @("FastDetailObject", $null),
+    @("FastReaderAvailable", $null),
+    @("FastReaderHeartbeatUtc", $null),
+    @("FastReaderRestarts", 0), @("LastFastHang", $null),
+    @("FastReaderGeneration", 0))) {
     if (-not $script:SharedState.ContainsKey($pair[0])) {
         $script:SharedState[$pair[0]] = $pair[1]
     }
@@ -496,7 +521,6 @@ $script:FastPathMap = [ordered]@{
     cpu = "cim"; memory = "cim"; network = "cim"; disk = "cim"
 }
 $script:LastCollectionMode = "serial"
-$script:ForceSerialSeenUtc = $null
 # Last good instances per volatile section, so a failed cycle shows
 # the previous values instead of blanks.
 $script:LastVolatile = @{}
@@ -947,6 +971,53 @@ function Resolve-FastSection {
     return @{ Resolved = $null; Reason = $reason }
 }
 
+function Set-FastBreadcrumb {
+    # Breadcrumb (v1.7.2): the fast reader records what it is about
+    # to do (section / phase / counter) in shared state BEFORE each
+    # potentially blocking call. If the reader hangs, the watchdog
+    # reads this to identify the culprit section and counter, logs
+    # it, disables only that section, and restarts the reader.
+    param(
+        [string]$Section,
+        [string]$Phase,
+        [string]$Counter
+    )
+    try {
+        if ($FastReaderWorker -and
+            [int]$script:SharedState.FastReaderGeneration -ne
+                $FastReaderGeneration) {
+            return
+        }
+        if ([string]::IsNullOrEmpty($Section)) {
+            $script:SharedState.FastBreadcrumb = $null
+        } else {
+            $script:SharedState.FastBreadcrumb = @{
+                Section  = $Section
+                Phase    = $Phase
+                Counter  = $Counter
+                SinceUtc = [DateTime]::UtcNow
+            }
+        }
+    } catch { }
+}
+
+function Get-FastDisabledEntry {
+    # Returns the disable record for a section when it is currently
+    # disabled (hang detected earlier), else $null.
+    param([string]$Section)
+    try {
+        if ($script:SharedState.FastDisabled -and
+            $script:SharedState.FastDisabled.ContainsKey($Section)) {
+            $entry = $script:SharedState.FastDisabled[$Section]
+            if ($entry -and $entry.UntilUtc -and
+                [DateTime]$entry.UntilUtc -gt [DateTime]::UtcNow) {
+                return $entry
+            }
+        }
+    } catch { }
+    return $null
+}
+
 function Set-FastDetail {
     # Per-section fast-path diagnostics, surfaced in
     # agent.fastPathDetail, /api/health and (on transitions) the
@@ -980,12 +1051,21 @@ function Set-FastDetail {
     try {
         $script:SharedState.FastPathDetail =
             (@($summaryParts.ToArray()) -join "; ")
+        # Shallow copy for the collector's JSON: entries are
+        # replaced wholesale, never mutated, so this is safe to
+        # serialize from another runspace.
+        $detailCopy = [ordered]@{}
+        foreach ($k in $script:FastPathDetail.Keys) {
+            $detailCopy[$k] = $script:FastPathDetail[$k]
+        }
+        $script:SharedState.FastDetailObject = $detailCopy
     } catch { }
     $logKey = "$Status|$Category|" + ($Reason -replace "\d+", "N")
     if ($script:FastDetailLogged[$Key] -ne $logKey) {
         $script:FastDetailLogged[$Key] = $logKey
         try {
-            if ($Status -eq "performance-counter") {
+            if ($Status -eq "performance-counter" -or
+                $Status -eq "staging") {
                 Write-Host ("[fastpath] {0}: {1}（{2}）で取得中" -f
                     $Key, $Category, $Method) -ForegroundColor DarkGray
             } else {
@@ -997,7 +1077,8 @@ function Set-FastDetail {
 }
 
 function New-FastInstanceCounters {
-    param($Resolved, [string]$InstanceName, [string[]]$Properties)
+    param($Resolved, [string]$InstanceName, [string[]]$Properties,
+        [string]$Key)
     $counters = @{}
     $wantedProperties = @($Resolved.CounterMap.Keys)
     if ($Properties -and $Properties.Count -gt 0) {
@@ -1008,6 +1089,8 @@ function New-FastInstanceCounters {
         # One bad counter must not drop the whole section; the
         # property simply stays null for this instance.
         try {
+            Set-FastBreadcrumb -Section $Key -Phase "warmup" `
+                -Counter ("{0}/{1}" -f $InstanceName, $property)
             if ([string]::IsNullOrEmpty($InstanceName)) {
                 $counter = New-Object System.Diagnostics.PerformanceCounter(
                     $Resolved.CategoryName, $Resolved.CounterMap[$property], $true)
@@ -1045,6 +1128,8 @@ function Sync-FastSectionInstances {
     $spec = $State.Spec
     $wanted = @("")
     if ($spec.Multi) {
+        Set-FastBreadcrumb -Section $Key -Phase "enumerate" `
+            -Counter $State.Resolved.CategoryName
         $category = New-Object `
             System.Diagnostics.PerformanceCounterCategory(
                 $State.Resolved.CategoryName)
@@ -1077,7 +1162,8 @@ function Sync-FastSectionInstances {
             }
             $State.InstanceCounters[$instanceName] =
                 New-FastInstanceCounters -Resolved $State.Resolved `
-                    -InstanceName $instanceName -Properties $properties
+                    -InstanceName $instanceName -Properties $properties `
+                    -Key $Key
         }
     }
     $State.LastEnumerateUtc = [DateTime]::UtcNow
@@ -1106,6 +1192,7 @@ function Read-FastSection {
             throw ("高速経路のカテゴリが未解決です: {0}（{1}）" -f
                 $Key, $state.ResolveReason)
         }
+        Set-FastBreadcrumb -Section $Key -Phase "resolve" -Counter $null
         $resolution = Resolve-FastSection -Key $Key -Spec $state.Spec
         $state.Resolved = $resolution.Resolved
         if (-not $state.Resolved) {
@@ -1123,6 +1210,8 @@ function Read-FastSection {
         $state.LastEnumerateUtc = [DateTime]::MinValue
     }
     if (([DateTime]::UtcNow - $state.LastEnumerateUtc).TotalSeconds -ge 30) {
+        Set-FastBreadcrumb -Section $Key -Phase "sync-instances" `
+            -Counter $state.Resolved.CategoryName
         Sync-FastSectionInstances -Key $Key -State $state
     }
     $rows = New-Object System.Collections.ArrayList
@@ -1131,12 +1220,16 @@ function Read-FastSection {
         $row = @{ Name = $instanceName }
         foreach ($property in $state.Spec.Counters.Keys) {
             if ($counters.ContainsKey($property)) {
+                Set-FastBreadcrumb -Section $Key -Phase "read" `
+                    -Counter ("{0}/{1}" -f $instanceName, $property)
                 $row[$property] = [double]$counters[$property].NextValue()
             } else {
                 $row[$property] = $null
             }
         }
         if ($Key -eq "network") {
+            Set-FastBreadcrumb -Section $Key -Phase "read-raw" `
+                -Counter $instanceName
             # RawValue of a per-second counter is the cumulative
             # total, replacing the cached raw CIM query.
             if ($counters.ContainsKey("BytesReceivedPersec")) {
@@ -1180,52 +1273,14 @@ function Read-FastSection {
     return @($rows.ToArray())
 }
 
-function Invoke-VolatileFetch {
-    # Fast-path fetch for the four volatile sections. Returns
-    # Key -> @{ Instances; DurationMs; Error; Timeout } in the
-    # same shape the parallel fetch used, or $null when the
-    # watchdog forced serial collection (caller then runs every
-    # section through serial CIM). A section whose fast path
-    # fails carries Error, and Get-VolatileInstances retries just
-    # that section serially via CIM in the same cycle.
-    if ($script:SharedState.ForceSerial) {
-        # Watchdog recovery: stay serial for 60 seconds, then try
-        # the fast path again. v1.7.0 kept this at 5 minutes with
-        # no warning or detail, so a startup watchdog firing (slow
-        # first warmup) silently pinned collection at ~1.1s CIM
-        # for the whole observation window. If it freezes again
-        # the watchdog re-arms ForceSerial the same way.
-        if (-not $script:ForceSerialSeenUtc) {
-            $script:ForceSerialSeenUtc = [DateTime]::UtcNow
-        }
-        $forceSerialElapsed = ([DateTime]::UtcNow -
-            $script:ForceSerialSeenUtc).TotalSeconds
-        if ($forceSerialElapsed -lt 60) {
-            $script:SharedState.PoolState = "disabled-force-serial"
-            $script:FastPathMap = [ordered]@{
-                cpu = "cim"; memory = "cim"; network = "cim"; disk = "cim"
-            }
-            $script:LastCollectionMode = "serial"
-            $remainSec = [int][Math]::Ceiling(60 - $forceSerialElapsed)
-            foreach ($section in @("cpu", "memory", "network", "disk")) {
-                Set-FastDetail -Key $section -Status "force-serial" `
-                    -Category $null -Method $null `
-                    -Reason ("ウォッチドッグ直列強制中（高速経路の再試行まで約{0}秒）" -f $remainSec) `
-                    -Matched 0 -Missing @()
-            }
-            Add-AgentWarning (("収集停止の検知により直列CIM取得中です" +
-                "（高速経路の再試行まで約{0}秒）。") -f $remainSec)
-            return $null
-        }
-        $script:SharedState.ForceSerial = $false
-        $script:ForceSerialSeenUtc = $null
-        try {
-            Write-Host ("[watchdog] 直列取得から60秒経過したため" +
-                "高速経路を再試行します。") -ForegroundColor Yellow
-        } catch { }
-    } else {
-        $script:ForceSerialSeenUtc = $null
-    }
+function Invoke-VolatileFetchInline {
+    # Legacy inline fast-path fetch, used ONLY when the dedicated
+    # fast reader runspace could not start (synchronous fallback).
+    # Normal operation reads rows published by the reader instead
+    # (Invoke-VolatileFetch below), so a blocking NextValue can
+    # never stall the collector. Returns Key -> @{ Instances;
+    # DurationMs; Error; Timeout }; a failed section carries
+    # Error and Get-VolatileInstances retries it via serial CIM.
     $results = @{}
     $fastCount = 0
     foreach ($section in @("cpu", "memory", "network", "disk")) {
@@ -1355,8 +1410,292 @@ function Invoke-VolatileFetch {
         "memory=" + $script:FastPathMap.memory,
         "network=" + $script:FastPathMap.network,
         "disk=" + $script:FastPathMap.disk) -join ",")
-    $script:SharedState.PoolState = "fastpath"
+    $script:SharedState.PoolState = "fastpath-inline"
+    Set-FastBreadcrumb -Section $null -Phase $null -Counter $null
     return $results
+}
+
+
+function Invoke-VolatileFetch {
+    # Collector side (v1.7.2): pick up rows the dedicated fast
+    # reader runspace published into shared state. Resolution,
+    # counter creation and every NextValue run in that runspace,
+    # never here, so a blocking counter cannot stall snapshot
+    # production: a stale/missing/error section simply carries
+    # Error and Get-VolatileInstances retries just that section
+    # via serial CIM in the same cycle (mixed mode). Only when
+    # the reader could not start at all do we read inline.
+    if ($script:SharedState.FastReaderAvailable -eq $false) {
+        return Invoke-VolatileFetchInline
+    }
+    $results = @{}
+    $fastCount = 0
+    $freshLimitMs = [Math]::Max(2000, $script:IntervalMs * 4)
+    $disabledParts = New-Object System.Collections.ArrayList
+    $stuckParts = New-Object System.Collections.ArrayList
+    $detailObject = $script:SharedState.FastDetailObject
+    foreach ($section in @("cpu", "memory", "network", "disk")) {
+        $entry = $null
+        try {
+            if ($script:SharedState.FastRows -and
+                $script:SharedState.FastRows.ContainsKey($section)) {
+                $entry = $script:SharedState.FastRows[$section]
+            }
+        } catch { }
+        $disabled = Get-FastDisabledEntry -Section $section
+        $ageMs = $null
+        if ($entry -and $entry.ReadUtc) {
+            $ageMs = ([DateTime]::UtcNow -
+                [DateTime]$entry.ReadUtc).TotalMilliseconds
+        }
+        $usable = ($entry -and -not $entry.Error -and
+            $null -ne $ageMs -and $ageMs -le $freshLimitMs -and
+            -not $disabled)
+        if ($usable) {
+            $rows = @($entry.Rows)
+            $durationMs = [long]$entry.DurationMs
+            if ($section -eq "disk") {
+                $results["diskFormatted"] = @{
+                    Instances = $rows; DurationMs = $durationMs
+                    Error = $null; Timeout = $false
+                }
+                $results["diskRaw"] = @{
+                    Instances = @(); DurationMs = 0
+                    Error = $null; Timeout = $false
+                }
+            } else {
+                $results[$section] = @{
+                    Instances = $rows; DurationMs = $durationMs
+                    Error = $null; Timeout = $false
+                }
+            }
+            $script:FastPathMap[$section] = "performance-counter"
+            $fastCount++
+            continue
+        }
+        $message = "高速経路の準備中です"
+        if ($disabled) {
+            $remainMin = [Math]::Max(1, [Math]::Ceiling(
+                ([DateTime]$disabled.UntilUtc -
+                    [DateTime]::UtcNow).TotalMinutes))
+            $message = ("高速経路は停止検知のため一時無効化中です" +
+                "（約{0}分後に再試行）" -f $remainMin)
+            [void]$disabledParts.Add(
+                ("{0}（約{1}分後に再試行）" -f $section, $remainMin))
+        } elseif ($entry -and $entry.Error) {
+            $message = [string]$entry.Error
+            if ([int]$entry.ErrorStreak -ge 2) {
+                $reason = $null
+                if ($detailObject -and $detailObject.Contains($section)) {
+                    $reason = $detailObject[$section].reason
+                }
+                if (-not $reason) { $reason = $message }
+                $shortReason = ($reason -split " 試行:")[0]
+                [void]$stuckParts.Add(
+                    ("{0}: {1}" -f $section, $shortReason))
+            }
+        }
+        if ($section -eq "disk") {
+            $results["diskFormatted"] = @{
+                Instances = @(); DurationMs = 0
+                Error = $message; Timeout = $false
+            }
+            $results["diskRaw"] = @{
+                Instances = @(); DurationMs = 0
+                Error = $message; Timeout = $false
+            }
+        } else {
+            $results[$section] = @{
+                Instances = @(); DurationMs = 0
+                Error = $message; Timeout = $false
+            }
+        }
+        $script:FastPathMap[$section] = "cim"
+    }
+    # System counters published by the reader ride along.
+    try {
+        $systemEntry = $null
+        if ($script:SharedState.FastRows -and
+            $script:SharedState.FastRows.ContainsKey("system")) {
+            $systemEntry = $script:SharedState.FastRows["system"]
+        }
+        if ($systemEntry -and -not $systemEntry.Error -and
+            $systemEntry.ReadUtc -and
+            ([DateTime]::UtcNow -
+                [DateTime]$systemEntry.ReadUtc).TotalMilliseconds -le
+                $freshLimitMs) {
+            $systemRows = @($systemEntry.Rows)
+            if ($systemRows.Count -gt 0) {
+                $systemRow = $systemRows[0]
+                $script:FastSystemValues = @{
+                    QueueLength = ConvertTo-IntOrNull $systemRow.ProcessorQueueLength
+                    Processes = ConvertTo-IntOrNull $systemRow.Processes
+                    Threads = ConvertTo-IntOrNull $systemRow.Threads
+                    ContextSwitches = Get-RoundedOrNull (ConvertTo-DoubleOrNull $systemRow.ContextSwitchesPersec) 0
+                    SystemCalls = Get-RoundedOrNull (ConvertTo-DoubleOrNull $systemRow.SystemCallsPersec) 0
+                }
+                $script:FastSystemUtc = [DateTime]::UtcNow
+            }
+        }
+    } catch { }
+    if ($disabledParts.Count -gt 0) {
+        Add-AgentWarning (("高速取得の一部を一時停止中です（{0}）。" +
+            "その項目は直列CIM取得で代替中です。") -f
+            (@($disabledParts.ToArray()) -join "、"))
+    }
+    if ($stuckParts.Count -gt 0) {
+        Add-AgentWarning (("高速取得を使えません（{0}）。" +
+            "直列CIM取得で代替中です。") -f
+            (@($stuckParts.ToArray()) -join "、"))
+    }
+    if ($fastCount -eq 4) {
+        $script:LastCollectionMode = "fast"
+    } elseif ($fastCount -gt 0) {
+        $script:LastCollectionMode = "mixed"
+    } else {
+        $script:LastCollectionMode = "serial"
+    }
+    $script:SharedState.CollectionMode = $script:LastCollectionMode
+    $script:SharedState.FastPath = (@(
+        "cpu=" + $script:FastPathMap.cpu,
+        "memory=" + $script:FastPathMap.memory,
+        "network=" + $script:FastPathMap.network,
+        "disk=" + $script:FastPathMap.disk) -join ",")
+    $script:SharedState.PoolState = "fast-reader"
+    return $results
+}
+
+function Invoke-FastReaderLoop {
+    # Dedicated fast-path reader (own runspace, v1.7.2). Owns ALL
+    # PerformanceCounter work: category resolution (incl. the
+    # full-catalog shape matching), counter creation/warmup,
+    # instance re-enumeration and every NextValue. Publishes rows
+    # per section into shared state; the collector only checks
+    # freshness. If a counter blocks, only this runspace hangs:
+    # the breadcrumb identifies the section, the watchdog disables
+    # just that section and restarts this reader, and meanwhile
+    # the collector covers the section via CIM (mixed mode).
+    #
+    # Sections are enabled one per cycle (staged) in a fixed
+    # order -- memory, cpu, system, disk, network -- so a hang
+    # during enablement is attributable to the section that was
+    # just switched on, and a normal startup reaches fast mode
+    # within a few cycles instead of a 60s serial penalty.
+    try {
+        [System.Threading.Thread]::CurrentThread.Priority =
+            [System.Threading.ThreadPriority]::BelowNormal
+    } catch { }
+    $order = @("memory", "cpu", "system", "disk", "network")
+    $enabled = @{}
+    $successCycles = @{}
+    foreach ($section in $order) {
+        $enabled[$section] = $false
+        $successCycles[$section] = 0
+    }
+    while (-not $script:SharedState.Stop -and
+           [int]$script:SharedState.FastReaderGeneration -eq
+               $FastReaderGeneration) {
+        $loopStart = [DateTime]::UtcNow
+        $script:SharedState.FastReaderHeartbeatUtc = [DateTime]::UtcNow
+        # Stage in one pending section per cycle.
+        foreach ($section in $order) {
+            if ($enabled[$section]) { continue }
+            if (Get-FastDisabledEntry -Section $section) {
+                Set-FastDetail -Key $section -Status "disabled" `
+                    -Category $null -Method $null `
+                    -Reason "停止検知のため一時無効化中（自動再試行します）" `
+                    -Matched 0 -Missing @()
+                continue
+            }
+            $enabled[$section] = $true
+            Set-FastDetail -Key $section -Status "staging" `
+                -Category $null -Method $null `
+                -Reason "段階的に有効化中" -Matched 0 -Missing @()
+            break
+        }
+        foreach ($section in $order) {
+            if (-not $enabled[$section]) { continue }
+            if (Get-FastDisabledEntry -Section $section) {
+                $enabled[$section] = $false
+                Set-FastDetail -Key $section -Status "disabled" `
+                    -Category $null -Method $null `
+                    -Reason "停止検知のため一時無効化中（自動再試行します）" `
+                    -Matched 0 -Missing @()
+                continue
+            }
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                Set-FastBreadcrumb -Section $section `
+                    -Phase "read-section" -Counter $null
+                $rows = @(Read-FastSection -Key $section)
+                $watch.Stop()
+                if ([int]$script:SharedState.FastReaderGeneration -ne
+                        $FastReaderGeneration) { return }
+                $script:SharedState.FastRows[$section] = @{
+                    Rows       = $rows
+                    ReadUtc    = [DateTime]::UtcNow
+                    DurationMs = [long]$watch.ElapsedMilliseconds
+                    Error      = $null
+                    ErrorStreak = 0
+                }
+                $successCycles[$section] =
+                    [int]$successCycles[$section] + 1
+                # A section that runs cleanly for ~60s after a
+                # disable/retry earns its strikes back.
+                if ($successCycles[$section] -ge 120) {
+                    try {
+                        if ($script:SharedState.FastDisabled.ContainsKey($section)) {
+                            $script:SharedState.FastDisabled.Remove($section)
+                        }
+                    } catch { }
+                    $successCycles[$section] = 0
+                }
+                if ($script:FastSections.ContainsKey($section)) {
+                    $script:FastSections[$section].FailStreak = 0
+                }
+            } catch {
+                $watch.Stop()
+                $message = $_.Exception.Message
+                $streak = 1
+                if ($script:FastSections.ContainsKey($section)) {
+                    $state = $script:FastSections[$section]
+                    $state.FailStreak = [int]$state.FailStreak + 1
+                    $streak = [int]$state.FailStreak
+                    Clear-FastSectionCounters -State $state
+                    if ($state.Resolved) {
+                        Set-FastDetail -Key $section -Status "error" `
+                            -Category $state.Resolved.CategoryName `
+                            -Method $state.Resolved.Method `
+                            -Reason $message `
+                            -Matched $state.Resolved.Matched `
+                            -Missing @($state.Resolved.Missing)
+                    }
+                }
+                if ([int]$script:SharedState.FastReaderGeneration -ne
+                        $FastReaderGeneration) { return }
+                $script:SharedState.FastRows[$section] = @{
+                    Rows       = @()
+                    ReadUtc    = [DateTime]::UtcNow
+                    DurationMs = [long]$watch.ElapsedMilliseconds
+                    Error      = $message
+                    ErrorStreak = $streak
+                }
+                $successCycles[$section] = 0
+            }
+        }
+        Set-FastBreadcrumb -Section $null -Phase $null -Counter $null
+        $script:SharedState.FastReaderHeartbeatUtc = [DateTime]::UtcNow
+        $elapsedMs = ([DateTime]::UtcNow - $loopStart).TotalMilliseconds
+        $sleepMs = $script:IntervalMs - $elapsedMs
+        if ($sleepMs -lt 0) { $sleepMs = 0 }
+        $slept = 0
+        while ($slept -lt $sleepMs -and
+               -not $script:SharedState.Stop) {
+            $slice = [Math]::Min(50, $sleepMs - $slept)
+            Start-Sleep -Milliseconds $slice
+            $slept += $slice
+        }
+    }
 }
 
 function Get-VolatileInstances {
@@ -4133,7 +4472,18 @@ function Get-MetricsJson {
             collectionBreakdown = $breakdown
             collectionMode = $collectionMode
             fastPath     = $script:FastPathMap
-            fastPathDetail = $script:FastPathDetail
+            fastPathDetail = $(if ($script:SharedState.FastDetailObject) {
+                $script:SharedState.FastDetailObject
+            } else { $script:FastPathDetail })
+            fastBreadcrumb = $(if ($script:SharedState.FastBreadcrumb) {
+                [ordered]@{
+                    section = $script:SharedState.FastBreadcrumb.Section
+                    phase = $script:SharedState.FastBreadcrumb.Phase
+                    counter = $script:SharedState.FastBreadcrumb.Counter
+                    sinceUtc = ([DateTime]$script:SharedState.FastBreadcrumb.SinceUtc).ToString("o")
+                }
+            } else { $null })
+            lastFastHang = $script:SharedState.LastFastHang
             asyncRefreshMs = $script:RefreshState.LastDurationMs
             asyncRefreshKey = $script:RefreshState.LastKey
             asyncPendingCount = $script:RefreshState.Pending.Count
@@ -4324,6 +4674,11 @@ if ($RefreshWorker) {
 
 if ($CollectorWorker) {
     Invoke-CollectorLoop
+    return
+}
+
+if ($FastReaderWorker) {
+    Invoke-FastReaderLoop
     return
 }
 
@@ -4587,6 +4942,178 @@ function Stop-Refresher {
     $script:RefresherWorkers.Clear()
 }
 
+$script:FastReaderPowerShell = $null
+$script:FastReaderRunspace = $null
+$script:FastReaderAsync = $null
+$script:FastReaderLastStart = [DateTime]::MinValue
+$script:FastReaderLastRestart = [DateTime]::MinValue
+
+function Start-FastReader {
+    # Dedicated PerformanceCounter reader runspace (v1.7.2).
+    # If it cannot start, FastReaderAvailable=$false and the
+    # collector falls back to the legacy inline fast path.
+    if ([string]::IsNullOrEmpty($PSCommandPath)) {
+        $script:SharedState.FastReaderAvailable = $false
+        return
+    }
+    try {
+        $runspace = [runspacefactory]::CreateRunspace()
+        $runspace.Open()
+        $runspace.SessionStateProxy.SetVariable(
+            "CollectorSharedState", $script:SharedState)
+        $runspace.SessionStateProxy.SetVariable(
+            "RefreshSharedState", $script:RefreshState)
+        $worker = [powershell]::Create()
+        $worker.Runspace = $runspace
+        $generation = [int]$script:SharedState.FastReaderGeneration + 1
+        $script:SharedState.FastReaderGeneration = $generation
+        $escapedPath = $PSCommandPath -replace "'", "''"
+        [void]$worker.AddScript(
+            "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; " +
+            "& '$escapedPath' -Port $Port -IntervalMs $script:IntervalMs -FastReaderWorker -FastReaderGeneration $generation")
+        $script:FastReaderRunspace = $runspace
+        $script:FastReaderPowerShell = $worker
+        $script:FastReaderAsync = $worker.BeginInvoke()
+        $script:FastReaderLastStart = Get-Date
+        $script:SharedState.FastReaderAvailable = $true
+        $script:SharedState.FastReaderHeartbeatUtc = [DateTime]::UtcNow
+    } catch {
+        $script:SharedState.FastReaderAvailable = $false
+        Write-Host ("[fastpath] 高速リーダーを開始できませんでした" +
+            "（インライン取得に切替）: " + $_.Exception.Message) `
+            -ForegroundColor Yellow
+    }
+}
+
+function Restart-FastReader {
+    # Abandon (BeginStop, never awaited -- a synchronous Stop or
+    # Close could block on the very counter that hung) and start
+    # a fresh reader. The abandoned runspace may wake up later;
+    # it only writes FastRows/detail, and its sections are either
+    # disabled or re-read by the new reader, so a late write is
+    # at worst one stale-but-timestamped row the collector's
+    # freshness check rejects.
+    if ($script:FastReaderPowerShell) {
+        try {
+            [void]$script:FastReaderPowerShell.BeginStop($null, $null)
+        } catch { }
+    }
+    $script:FastReaderPowerShell = $null
+    $script:FastReaderRunspace = $null
+    $script:FastReaderLastRestart = Get-Date
+    $script:SharedState.FastReaderRestarts =
+        [int]$script:SharedState.FastReaderRestarts + 1
+    Start-FastReader
+}
+
+function Test-FastReaderAlive {
+    # Fast-reader watchdog (v1.7.2), checked on each request and
+    # in the 1s listener slices. A breadcrumb older than its
+    # phase threshold means the reader is blocked inside that
+    # section/counter: disable ONLY that section (3 min, doubling
+    # per strike to 30 min; the reader retries it afterwards),
+    # record the breadcrumb, and restart the reader so the other
+    # sections keep running fast. The collector has been covering
+    # the section via CIM since its rows went stale, so snapshots
+    # never stall while this happens.
+    if ($script:SharedState.FastReaderAvailable -ne $true) { return }
+    if (-not $script:FastReaderPowerShell) { return }
+    $now = [DateTime]::UtcNow
+    $breadcrumb = $script:SharedState.FastBreadcrumb
+    $hangSection = $null
+    $hangAgeSec = $null
+    if ($breadcrumb -and $breadcrumb.Section -and $breadcrumb.SinceUtc) {
+        $ageSec = ($now - [DateTime]$breadcrumb.SinceUtc).TotalSeconds
+        # Category resolution may enumerate the whole catalog;
+        # give it longer than a plain counter read.
+        $limitSec = 6
+        if ($breadcrumb.Phase -eq "resolve") { $limitSec = 30 }
+        if ($ageSec -gt $limitSec) {
+            $hangSection = [string]$breadcrumb.Section
+            $hangAgeSec = $ageSec
+        }
+    }
+    $heartbeatAgeSec = $null
+    if ($script:SharedState.FastReaderHeartbeatUtc) {
+        $heartbeatAgeSec = ($now -
+            [DateTime]$script:SharedState.FastReaderHeartbeatUtc
+            ).TotalSeconds
+    }
+    $readerDead = $false
+    try {
+        $state = $script:FastReaderPowerShell.InvocationStateInfo.State
+        if ($state -ne "Running" -and $state -ne "NotStarted") {
+            $readerDead = $true
+        }
+    } catch { }
+    $heartbeatHung = (-not $hangSection -and
+        $null -ne $heartbeatAgeSec -and $heartbeatAgeSec -gt 10 -and
+        ((Get-Date) - $script:FastReaderLastStart).TotalSeconds -gt 15)
+    if (-not $hangSection -and -not $readerDead -and
+        -not $heartbeatHung) {
+        return
+    }
+    # Throttle restarts so a reader that hangs immediately on a
+    # different section still gets identified one section at a
+    # time instead of churn-looping.
+    if (((Get-Date) - $script:FastReaderLastRestart).TotalSeconds -lt 8 -and
+        $script:FastReaderLastRestart -ne [DateTime]::MinValue) {
+        return
+    }
+    if ($hangSection) {
+        $phase = [string]$breadcrumb.Phase
+        $counter = [string]$breadcrumb.Counter
+        $script:SharedState.LastFastHang = [ordered]@{
+            section = $hangSection
+            phase   = $phase
+            counter = $counter
+            ageSec  = [Math]::Round($hangAgeSec, 1)
+            atUtc   = $now.ToString("o")
+        }
+        $strikes = 1
+        try {
+            if ($script:SharedState.FastDisabled.ContainsKey($hangSection)) {
+                $strikes = [int]$script:SharedState.FastDisabled[$hangSection].Strikes + 1
+            }
+        } catch { }
+        $disableMin = [Math]::Min(30,
+            3 * [Math]::Pow(2, $strikes - 1))
+        $script:SharedState.FastDisabled[$hangSection] = @{
+            UntilUtc = $now.AddMinutes($disableMin)
+            Strikes  = $strikes
+            Reason   = ("停止検知（{0} / {1}、約{2}秒）" -f
+                $phase, $counter, [Math]::Round($hangAgeSec))
+        }
+        Write-Host ("[fastpath] 高速取得が停止しました: " +
+            "{0}（{1} / {2}、約{3}秒）。このセクションだけ" +
+            "約{4}分間CIM取得に切り替え、リーダーを再起動します。" -f
+            $hangSection, $phase, $counter,
+            [Math]::Round($hangAgeSec), $disableMin) `
+            -ForegroundColor Yellow
+        # Drop the stale rows so the collector does not keep
+        # serving them as fresh after the restart.
+        try {
+            if ($script:SharedState.FastRows.ContainsKey($hangSection)) {
+                $script:SharedState.FastRows.Remove($hangSection)
+            }
+        } catch { }
+    } else {
+        Write-Host ("[fastpath] 高速リーダーが停止していたため" +
+            "再起動します。") -ForegroundColor Yellow
+    }
+    $script:SharedState.FastBreadcrumb = $null
+    Restart-FastReader
+}
+
+function Stop-FastReader {
+    # BeginStop only, same reason as Stop-Refresher.
+    if ($script:FastReaderPowerShell) {
+        try {
+            [void]$script:FastReaderPowerShell.BeginStop($null, $null)
+        } catch { }
+    }
+}
+
 $script:CollectorPowerShell = $null
 $script:CollectorRunspace = $null
 $script:CollectorAsync = $null
@@ -4672,15 +5199,17 @@ function Test-CollectorAlive {
                 $consecutive + 1
             $script:SharedState.LastWatchdogRestartUtc =
                 [DateTime]::UtcNow
-            $script:SharedState.ForceSerial = $true
+            # v1.7.2: no more 60s all-serial penalty. Fast reads
+            # live in their own runspace with per-section disable,
+            # so a collector restart alone is the right recovery.
             $script:SharedState.Error =
                 "収集が約$([Math]::Round($staleSec))秒停止したため" +
-                "コレクターを再起動しました（直列取得に切替）。"
+                "コレクターを再起動しました。"
             Write-Host ("[watchdog] スナップショットが約" +
                 "$([Math]::Round($staleSec))秒更新されていません。" +
                 "コレクターを放棄して再起動します" +
-                "（$($script:SharedState.WatchdogRestarts)回目、" +
-                "直列取得に切替）。") -ForegroundColor Yellow
+                "（$($script:SharedState.WatchdogRestarts)回目）。") `
+                -ForegroundColor Yellow
             try {
                 [void]$script:CollectorPowerShell.BeginStop($null, $null)
             } catch { }
@@ -4753,6 +5282,7 @@ Write-Host "  収集間隔: $($script:IntervalMs)ms（-IntervalMs で変更可�
 Write-Host "  スタートページ https://aoi-avent.github.io/ のPCモニターから接続できます。"
 Write-Host "  終了するには Ctrl+C を押してください。"
 Start-Refresher
+Start-FastReader
 Start-Collector
 
 try {
@@ -4764,6 +5294,7 @@ try {
             $asyncContext = $listener.BeginGetContext($null, $null)
             while (-not $asyncContext.AsyncWaitHandle.WaitOne(1000)) {
                 Test-CollectorAlive
+                Test-FastReaderAlive
                 Test-RefresherAlive
             }
             $context = $listener.EndGetContext($asyncContext)
@@ -4807,6 +5338,7 @@ try {
             switch ($path) {
                 "/api/metrics" {
                     Test-CollectorAlive
+                    Test-FastReaderAlive
                     Test-RefresherAlive
                     if (-not $script:CollectorAvailable) {
                         # Synchronous fallback (no script path / runspace
@@ -4860,6 +5392,7 @@ try {
                 }
                 "/api/health" {
                     Test-CollectorAlive
+                    Test-FastReaderAlive
                     Test-RefresherAlive
                     $heartbeatAgeMs = $null
                     if ($script:SharedState.CollectorHeartbeatUtc) {
@@ -4904,6 +5437,29 @@ try {
                         smartDiagnostics = $script:RefreshState.SmartDiagnostics
                         poolState = $script:SharedState.PoolState
                         forceSerial = [bool]$script:SharedState.ForceSerial
+                        fastReaderAvailable = $script:SharedState.FastReaderAvailable
+                        fastReaderRestarts = [int]$script:SharedState.FastReaderRestarts
+                        fastReaderHeartbeatAgeMs = $(if ($script:SharedState.FastReaderHeartbeatUtc) {
+                            [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.FastReaderHeartbeatUtc).TotalMilliseconds)
+                        } else { $null })
+                        fastBreadcrumb = $(if ($script:SharedState.FastBreadcrumb) {
+                            [ordered]@{
+                                section = $script:SharedState.FastBreadcrumb.Section
+                                phase = $script:SharedState.FastBreadcrumb.Phase
+                                counter = $script:SharedState.FastBreadcrumb.Counter
+                                ageMs = [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.FastBreadcrumb.SinceUtc).TotalMilliseconds)
+                            }
+                        } else { $null })
+                        fastDisabled = $(@(
+                            foreach ($k in @($script:SharedState.FastDisabled.Keys)) {
+                                $e = $script:SharedState.FastDisabled[$k]
+                                if ($e -and $e.UntilUtc -gt [DateTime]::UtcNow) {
+                                    "{0} until {1} (strikes {2})" -f $k,
+                                        ([DateTime]$e.UntilUtc).ToString("o"),
+                                        $e.Strikes
+                                }
+                            }) -join "; ")
+                        lastFastHang = $script:SharedState.LastFastHang
                         watchdogRestarts = [int]$script:SharedState.WatchdogRestarts
                         consecutiveWatchdogRestarts = [int]$script:SharedState.ConsecutiveWatchdogRestarts
                         refresherWorkerRestarts = [int]$script:RefreshState.WorkerRestarts
@@ -4944,6 +5500,7 @@ try {
     }
 } finally {
     Stop-Collector
+    Stop-FastReader
     Stop-Refresher
     try { $listener.Stop() } catch { }
     try { $listener.Close() } catch { }
