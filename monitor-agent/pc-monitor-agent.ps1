@@ -1,0 +1,1333 @@
+﻿<#
+.SYNOPSIS
+  Aoi PC Monitor Agent (read-only, localhost only)
+.DESCRIPTION
+  Serves PC metrics as JSON at http://127.0.0.1:17321/api/metrics
+  for the start page at https://aoi-avent.github.io/
+  Binds to 127.0.0.1 only. Never writes to any drive.
+  Windows PowerShell 5.1 compatible.
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\pc-monitor-agent.ps1
+  powershell -ExecutionPolicy Bypass -File .\pc-monitor-agent.ps1 -Port 18080
+#>
+param(
+    [int]$Port = 17321
+)
+
+$ErrorActionPreference = "Continue"
+$AgentVersion = "1.0.0"
+$script:StartedAtDate = Get-Date
+$script:StartedAt = $script:StartedAtDate.ToString("o")
+$script:Warnings = New-Object System.Collections.ArrayList
+$script:Cache = @{}
+$script:MetricsCacheJson = $null
+$script:MetricsCacheExpires = [DateTime]::MinValue
+$script:PrevDiskRaw = @{}
+$script:LogicalProcessors = 1
+if ($env:NUMBER_OF_PROCESSORS) {
+    $parsedCpuCount = 0
+    if ([int]::TryParse($env:NUMBER_OF_PROCESSORS, [ref]$parsedCpuCount) -and $parsedCpuCount -gt 0) {
+        $script:LogicalProcessors = $parsedCpuCount
+    }
+}
+$script:GatewayAddress = $null
+
+# ---------------------------------------------------------------- helpers
+
+function Add-AgentWarning {
+    param([string]$Message)
+    if ([string]::IsNullOrWhiteSpace($Message)) { return }
+    if (-not $script:Warnings.Contains($Message)) {
+        [void]$script:Warnings.Add($Message)
+    }
+}
+
+function Get-CachedValue {
+    # Producer must return a hashtable (or $null) so PowerShell does not
+    # unroll single-element arrays on return.
+    param(
+        [string]$Key,
+        [double]$Seconds,
+        [scriptblock]$Producer
+    )
+    $now = Get-Date
+    if ($script:Cache.ContainsKey($Key)) {
+        $entry = $script:Cache[$Key]
+        if ($entry.Expires -gt $now) {
+            foreach ($w in @($entry.Warnings)) { Add-AgentWarning $w }
+            return $entry.Data
+        }
+    }
+    $warningCountBefore = $script:Warnings.Count
+    $data = $null
+    try {
+        $data = & $Producer
+    } catch {
+        Add-AgentWarning ("{0}: {1}" -f $Key, $_.Exception.Message)
+        if ($script:Cache.ContainsKey($Key)) {
+            $data = $script:Cache[$Key].Data
+        }
+    }
+    $newWarnings = New-Object System.Collections.ArrayList
+    for ($i = $warningCountBefore; $i -lt $script:Warnings.Count; $i++) {
+        [void]$newWarnings.Add($script:Warnings[$i])
+    }
+    $script:Cache[$Key] = @{
+        Data     = $data
+        Expires  = $now.AddSeconds($Seconds)
+        Warnings = @($newWarnings.ToArray())
+    }
+    return $data
+}
+
+function ConvertTo-DoubleOrNull {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    try { return [double]$Value } catch { return $null }
+}
+
+function ConvertTo-LongOrNull {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    try { return [long]$Value } catch { return $null }
+}
+
+function ConvertTo-IntOrNull {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    try { return [int]$Value } catch { return $null }
+}
+
+function Get-RoundedOrNull {
+    param($Value, [int]$Digits = 1)
+    $number = ConvertTo-DoubleOrNull $Value
+    if ($null -eq $number) { return $null }
+    return [Math]::Round($number, $Digits)
+}
+
+function Limit-Percent {
+    param($Value)
+    $number = ConvertTo-DoubleOrNull $Value
+    if ($null -eq $number) { return $null }
+    if ($number -lt 0) { $number = 0 }
+    if ($number -gt 100) { $number = 100 }
+    return [Math]::Round($number, 1)
+}
+
+function ConvertTo-TextOrNull {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    $text = ([string]$Value).Trim()
+    if ($text -eq "") { return $null }
+    return $text
+}
+
+function Get-MaskedSerial {
+    param($Value)
+    $text = ConvertTo-TextOrNull $Value
+    if ($null -eq $text) { return $null }
+    $text = $text.TrimEnd(".", " ")
+    if ($text.Length -le 4) { return "****" }
+    return "****" + $text.Substring($text.Length - 4)
+}
+
+function Get-NormalizedName {
+    param([string]$Name)
+    if ([string]::IsNullOrEmpty($Name)) { return "" }
+    $normalized = $Name -replace "[^A-Za-z0-9]", "_"
+    $normalized = $normalized -replace "_+", "_"
+    return $normalized.Trim("_").ToLowerInvariant()
+}
+
+# ------------------------------------------------------- system / CPU / RAM
+
+function Get-SystemInfo {
+    return Get-CachedValue -Key "system" -Seconds 20 -Producer {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop |
+            Select-Object -First 1
+        $processors = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
+        $computer = $null
+        try {
+            $computer = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop |
+                Select-Object -First 1
+        } catch {
+            Add-AgentWarning ("Win32_ComputerSystem: {0}" -f $_.Exception.Message)
+        }
+
+        $cores = 0
+        $threads = 0
+        foreach ($cpu in $processors) {
+            $cores += [int]$cpu.NumberOfCores
+            $threads += [int]$cpu.NumberOfLogicalProcessors
+        }
+        if ($computer -and $computer.NumberOfLogicalProcessors) {
+            $threads = [int]$computer.NumberOfLogicalProcessors
+        }
+        if ($threads -gt 0) { $script:LogicalProcessors = $threads }
+
+        $firstCpu = $null
+        if ($processors.Count -gt 0) { $firstCpu = $processors[0] }
+
+        $bootTime = $null
+        if ($os.LastBootUpTime) { $bootTime = [DateTime]$os.LastBootUpTime }
+
+        return @{
+            OsCaption    = ConvertTo-TextOrNull $os.Caption
+            OsVersion    = ConvertTo-TextOrNull $os.Version
+            OsBuild      = ConvertTo-TextOrNull $os.BuildNumber
+            Architecture = ConvertTo-TextOrNull $os.OSArchitecture
+            BootTime     = $bootTime
+            TotalMemoryBytes = [long]$os.TotalVisibleMemorySize * 1024
+            FreeMemoryBytes  = [long]$os.FreePhysicalMemory * 1024
+            CpuName      = $(if ($firstCpu) { ConvertTo-TextOrNull $firstCpu.Name } else { $null })
+            CpuCores     = $(if ($cores -gt 0) { $cores } else { $null })
+            CpuThreads   = $(if ($threads -gt 0) { $threads } else { $null })
+            MaxClockMHz  = $(if ($firstCpu) { ConvertTo-IntOrNull $firstCpu.MaxClockSpeed } else { $null })
+            CurrentClockMHz = $(if ($firstCpu) { ConvertTo-IntOrNull $firstCpu.CurrentClockSpeed } else { $null })
+        }
+    }
+}
+
+function Get-CpuMetrics {
+    param($SystemInfo)
+    $usage = $null
+    $perCore = New-Object System.Collections.ArrayList
+    try {
+        $instances = @(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -ErrorAction Stop)
+        $coreRows = New-Object System.Collections.ArrayList
+        foreach ($instance in $instances) {
+            if ($instance.Name -eq "_Total") {
+                $usage = Limit-Percent $instance.PercentProcessorTime
+            } elseif ($instance.Name -match "^(\d+)(,(\d+))?$") {
+                $group = [int]$Matches[1]
+                $core = 0
+                if ($Matches[3]) { $core = [int]$Matches[3] }
+                [void]$coreRows.Add(@{
+                    SortKey = $group * 1000 + $core
+                    Value   = Limit-Percent $instance.PercentProcessorTime
+                })
+            }
+        }
+        foreach ($row in @($coreRows | Sort-Object { $_.SortKey })) {
+            if ($null -ne $row.Value) { [void]$perCore.Add([double]$row.Value) }
+        }
+    } catch {
+        Add-AgentWarning ("CPU使用率: {0}" -f $_.Exception.Message)
+    }
+
+    $queueLength = $null
+    $processCount = $null
+    $threadCount = $null
+    try {
+        $system = Get-CimInstance Win32_PerfFormattedData_PerfOS_System -ErrorAction Stop |
+            Select-Object -First 1
+        $queueLength = ConvertTo-IntOrNull $system.ProcessorQueueLength
+        $processCount = ConvertTo-IntOrNull $system.Processes
+        $threadCount = ConvertTo-IntOrNull $system.Threads
+    } catch {
+        Add-AgentWarning ("システムカウンター: {0}" -f $_.Exception.Message)
+    }
+
+    # Effective clock from Processor Information performance percentage.
+    $clockMHz = $null
+    if ($SystemInfo -and $SystemInfo.MaxClockMHz) {
+        try {
+            $infoInstances = @(Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -ErrorAction Stop)
+            $totalInfo = $infoInstances | Where-Object { $_.Name -eq "_Total" } |
+                Select-Object -First 1
+            if (-not $totalInfo) {
+                $totalInfo = $infoInstances | Where-Object { $_.Name -like "*_Total" } |
+                    Select-Object -First 1
+            }
+            if ($totalInfo -and $null -ne $totalInfo.PercentProcessorPerformance) {
+                $effective = [double]$SystemInfo.MaxClockMHz *
+                    [double]$totalInfo.PercentProcessorPerformance / 100.0
+                $cap = [double]$SystemInfo.MaxClockMHz * 1.5
+                if ($effective -gt $cap) { $effective = $cap }
+                if ($effective -gt 0) { $clockMHz = [int][Math]::Round($effective) }
+            }
+        } catch {
+            # Optional counter; fall back silently to CurrentClockSpeed.
+            $clockMHz = $null
+        }
+    }
+    if ($null -eq $clockMHz -and $SystemInfo) {
+        $clockMHz = $SystemInfo.CurrentClockMHz
+    }
+
+    return @{
+        UsagePercent = $usage
+        PerCore      = @($perCore.ToArray())
+        ClockMHz     = $clockMHz
+        QueueLength  = $queueLength
+        Processes    = $processCount
+        ThreadsCount = $threadCount
+    }
+}
+
+function Get-MemoryMetrics {
+    param($SystemInfo)
+    $totalBytes = $null
+    $freeBytes = $null
+    if ($SystemInfo) {
+        $totalBytes = ConvertTo-LongOrNull $SystemInfo.TotalMemoryBytes
+        $freeBytes = ConvertTo-LongOrNull $SystemInfo.FreeMemoryBytes
+    }
+    $committedBytes = $null
+    $commitLimitBytes = $null
+    $cacheBytes = $null
+    try {
+        $memory = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop |
+            Select-Object -First 1
+        if ($null -ne $memory.AvailableBytes) {
+            $freeBytes = [long]$memory.AvailableBytes
+        }
+        $committedBytes = ConvertTo-LongOrNull $memory.CommittedBytes
+        $commitLimitBytes = ConvertTo-LongOrNull $memory.CommitLimit
+        $cacheBytes = ConvertTo-LongOrNull $memory.CacheBytes
+    } catch {
+        Add-AgentWarning ("メモリカウンター: {0}" -f $_.Exception.Message)
+    }
+
+    $usedBytes = $null
+    $usagePercent = $null
+    if ($null -ne $totalBytes -and $null -ne $freeBytes -and $totalBytes -gt 0) {
+        $usedBytes = $totalBytes - $freeBytes
+        if ($usedBytes -lt 0) { $usedBytes = 0 }
+        $usagePercent = [Math]::Round($usedBytes / $totalBytes * 100.0, 1)
+    }
+
+    $pageFiles = New-Object System.Collections.ArrayList
+    try {
+        foreach ($pageFile in @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop)) {
+            [void]$pageFiles.Add([ordered]@{
+                name        = ConvertTo-TextOrNull $pageFile.Name
+                allocatedMB = ConvertTo-LongOrNull $pageFile.AllocatedBaseSize
+                usedMB      = ConvertTo-LongOrNull $pageFile.CurrentUsage
+                peakMB      = ConvertTo-LongOrNull $pageFile.PeakUsage
+            })
+        }
+    } catch {
+        Add-AgentWarning ("ページファイル: {0}" -f $_.Exception.Message)
+    }
+
+    return [ordered]@{
+        totalBytes       = $totalBytes
+        usedBytes        = $usedBytes
+        freeBytes        = $freeBytes
+        usagePercent     = $usagePercent
+        committedBytes   = $committedBytes
+        commitLimitBytes = $commitLimitBytes
+        cacheBytes       = $cacheBytes
+        pageFiles        = @($pageFiles.ToArray())
+    }
+}
+
+# --------------------------------------------------------------------- GPU
+
+function Get-VideoControllers {
+    return Get-CachedValue -Key "video-controllers" -Seconds 20 -Producer {
+        $names = New-Object System.Collections.ArrayList
+        try {
+            foreach ($controller in @(Get-CimInstance Win32_VideoController -ErrorAction Stop)) {
+                $name = ConvertTo-TextOrNull $controller.Name
+                if ($name -and $name -notmatch "Microsoft Basic|Remote Display") {
+                    [void]$names.Add($name)
+                }
+            }
+        } catch {
+            Add-AgentWarning ("ビデオコントローラー: {0}" -f $_.Exception.Message)
+        }
+        return @{ Names = @($names.ToArray()) }
+    }
+}
+
+function Get-GpuMetrics {
+    return Get-CachedValue -Key "gpu" -Seconds 2.5 -Producer {
+        $gpus = New-Object System.Collections.ArrayList
+        $controllers = Get-VideoControllers
+        $controllerNames = @()
+        if ($controllers -and $controllers.Names) {
+            $controllerNames = @($controllers.Names)
+        }
+
+        # 1) nvidia-smi (detailed: usage / VRAM / temperature / power / clock)
+        $nvidiaSmi = $null
+        $command = Get-Command "nvidia-smi.exe" -ErrorAction SilentlyContinue
+        if ($command) { $nvidiaSmi = $command.Source }
+        if (-not $nvidiaSmi) {
+            $candidates = @(
+                (Join-Path $env:SystemRoot "System32\nvidia-smi.exe"),
+                (Join-Path $env:ProgramFiles "NVIDIA Corporation\NVSMI\nvidia-smi.exe")
+            )
+            foreach ($candidate in $candidates) {
+                if (Test-Path -LiteralPath $candidate) {
+                    $nvidiaSmi = $candidate
+                    break
+                }
+            }
+        }
+        if ($nvidiaSmi) {
+            try {
+                $query = "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.sm"
+                $lines = @(& $nvidiaSmi $query "--format=csv,noheader,nounits" 2>$null)
+                if ($LASTEXITCODE -eq 0) {
+                    foreach ($line in $lines) {
+                        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                        $parts = @($line -split "," | ForEach-Object { $_.Trim() })
+                        if ($parts.Count -lt 7) { continue }
+                        $memoryUsedMiB = ConvertTo-DoubleOrNull $parts[2]
+                        $memoryTotalMiB = ConvertTo-DoubleOrNull $parts[3]
+                        [void]$gpus.Add([ordered]@{
+                            name             = ConvertTo-TextOrNull $parts[0]
+                            usagePercent     = Limit-Percent (ConvertTo-DoubleOrNull $parts[1])
+                            memoryUsedBytes  = $(if ($null -ne $memoryUsedMiB) { [long]($memoryUsedMiB * 1048576) } else { $null })
+                            memoryTotalBytes = $(if ($null -ne $memoryTotalMiB) { [long]($memoryTotalMiB * 1048576) } else { $null })
+                            temperatureC     = Get-RoundedOrNull (ConvertTo-DoubleOrNull $parts[4]) 0
+                            powerW           = Get-RoundedOrNull (ConvertTo-DoubleOrNull $parts[5]) 1
+                            clockMHz         = ConvertTo-IntOrNull (ConvertTo-DoubleOrNull $parts[6])
+                            source           = "nvidia-smi"
+                        })
+                    }
+                }
+            } catch {
+                Add-AgentWarning ("nvidia-smi: {0}" -f $_.Exception.Message)
+            }
+        }
+
+        if ($gpus.Count -gt 0) {
+            # Add non-NVIDIA adapters (e.g. Intel iGPU) as name-only entries.
+            # Their usage cannot be attributed reliably from GPU Engine
+            # counters when an NVIDIA adapter is also present, so it stays null.
+            foreach ($name in $controllerNames) {
+                if ($name -match "NVIDIA|GeForce|Quadro") { continue }
+                [void]$gpus.Add([ordered]@{
+                    name             = $name
+                    usagePercent     = $null
+                    memoryUsedBytes  = $null
+                    memoryTotalBytes = $null
+                    temperatureC     = $null
+                    powerW           = $null
+                    clockMHz         = $null
+                    source           = "Win32_VideoController"
+                })
+            }
+            return @{ Gpus = @($gpus.ToArray()) }
+        }
+
+        # 2) Windows GPU Engine counters (usage only)
+        try {
+            $engines = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop)
+            # phys index -> engtype -> summed utilization
+            $byPhys = @{}
+            foreach ($engine in $engines) {
+                $phys = 0
+                $engineType = "unknown"
+                if ($engine.Name -match "phys_(\d+)") { $phys = [int]$Matches[1] }
+                if ($engine.Name -match "engtype_(.+)$") { $engineType = $Matches[1] }
+                if (-not $byPhys.ContainsKey($phys)) { $byPhys[$phys] = @{} }
+                if (-not $byPhys[$phys].ContainsKey($engineType)) {
+                    $byPhys[$phys][$engineType] = 0.0
+                }
+                $value = ConvertTo-DoubleOrNull $engine.UtilizationPercentage
+                if ($null -ne $value) {
+                    $byPhys[$phys][$engineType] += $value
+                }
+            }
+            foreach ($phys in @($byPhys.Keys | Sort-Object)) {
+                $maxUsage = 0.0
+                foreach ($engineType in $byPhys[$phys].Keys) {
+                    if ($byPhys[$phys][$engineType] -gt $maxUsage) {
+                        $maxUsage = $byPhys[$phys][$engineType]
+                    }
+                }
+                $name = $null
+                if ($phys -lt $controllerNames.Count) {
+                    $name = $controllerNames[$phys]
+                } else {
+                    $name = "GPU $phys"
+                }
+                [void]$gpus.Add([ordered]@{
+                    name             = $name
+                    usagePercent     = Limit-Percent $maxUsage
+                    memoryUsedBytes  = $null
+                    memoryTotalBytes = $null
+                    temperatureC     = $null
+                    powerW           = $null
+                    clockMHz         = $null
+                    source           = "GPU Engine counter"
+                })
+            }
+        } catch {
+            Add-AgentWarning ("GPU Engineカウンター: {0}" -f $_.Exception.Message)
+        }
+
+        # 3) Name-only fallback
+        if ($gpus.Count -eq 0) {
+            foreach ($name in $controllerNames) {
+                [void]$gpus.Add([ordered]@{
+                    name             = $name
+                    usagePercent     = $null
+                    memoryUsedBytes  = $null
+                    memoryTotalBytes = $null
+                    temperatureC     = $null
+                    powerW           = $null
+                    clockMHz         = $null
+                    source           = "Win32_VideoController"
+                })
+            }
+        }
+        return @{ Gpus = @($gpus.ToArray()) }
+    }
+}
+
+# ----------------------------------------------------------------- network
+
+function Get-NetworkStatic {
+    return Get-CachedValue -Key "network-static" -Seconds 20 -Producer {
+        $adapters = New-Object System.Collections.ArrayList
+        try {
+            $netAdapters = @(Get-NetAdapter -ErrorAction Stop | Where-Object {
+                $_.InterfaceDescription -notmatch "isatap|Teredo|Loopback|WAN Miniport|Kernel Debug"
+            })
+            $upAdapters = @($netAdapters | Where-Object { $_.Status -eq "Up" })
+            $selected = $upAdapters
+            if ($selected.Count -eq 0) { $selected = $netAdapters }
+            foreach ($adapter in $selected) {
+                $linkSpeed = ConvertTo-LongOrNull $adapter.ReceiveLinkSpeed
+                if ($null -ne $linkSpeed -and $linkSpeed -le 0) { $linkSpeed = $null }
+                [void]$adapters.Add(@{
+                    Name        = ConvertTo-TextOrNull $adapter.Name
+                    Description = ConvertTo-TextOrNull $adapter.InterfaceDescription
+                    Status      = ConvertTo-TextOrNull $adapter.Status
+                    LinkSpeedBps = $linkSpeed
+                    Keys        = @(
+                        (Get-NormalizedName ([string]$adapter.InterfaceDescription)),
+                        (Get-NormalizedName ([string]$adapter.Name))
+                    )
+                })
+            }
+        } catch {
+            Add-AgentWarning ("ネットワークアダプタ: {0}" -f $_.Exception.Message)
+        }
+
+        $gateway = $null
+        try {
+            $routes = @(Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction Stop |
+                Where-Object { $_.NextHop -and $_.NextHop -ne "0.0.0.0" } |
+                Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })
+            if ($routes.Count -gt 0) { $gateway = [string]$routes[0].NextHop }
+        } catch {
+            Add-AgentWarning ("デフォルトゲートウェイ: {0}" -f $_.Exception.Message)
+        }
+        $script:GatewayAddress = $gateway
+
+        return @{
+            Adapters = @($adapters.ToArray())
+            Gateway  = $gateway
+        }
+    }
+}
+
+function Get-GatewayLatency {
+    param([string]$Gateway)
+    if ([string]::IsNullOrWhiteSpace($Gateway)) { return $null }
+    $result = Get-CachedValue -Key "gateway-ping" -Seconds 5 -Producer {
+        $latency = $null
+        $ping = New-Object System.Net.NetworkInformation.Ping
+        try {
+            $reply = $ping.Send($Gateway, 800)
+            if ($reply -and $reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) {
+                $latency = [double]$reply.RoundtripTime
+            }
+        } catch {
+            $latency = $null
+        } finally {
+            $ping.Dispose()
+        }
+        return @{ LatencyMs = $latency }
+    }
+    if ($result) { return $result.LatencyMs }
+    return $null
+}
+
+function Get-NetworkMetrics {
+    $static = Get-NetworkStatic
+    $formattedByKey = @{}
+    $rawByKey = @{}
+    try {
+        foreach ($instance in @(Get-CimInstance Win32_PerfFormattedData_Tcpip_NetworkInterface -ErrorAction Stop)) {
+            $formattedByKey[(Get-NormalizedName ([string]$instance.Name))] = $instance
+        }
+    } catch {
+        Add-AgentWarning ("ネットワークカウンター: {0}" -f $_.Exception.Message)
+    }
+    try {
+        # Raw rate counters hold cumulative byte totals.
+        foreach ($instance in @(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction Stop)) {
+            $rawByKey[(Get-NormalizedName ([string]$instance.Name))] = $instance
+        }
+    } catch {
+        Add-AgentWarning ("ネットワーク累計カウンター: {0}" -f $_.Exception.Message)
+    }
+
+    $adapters = New-Object System.Collections.ArrayList
+    $staticAdapters = @()
+    if ($static -and $static.Adapters) { $staticAdapters = @($static.Adapters) }
+
+    if ($staticAdapters.Count -gt 0) {
+        foreach ($adapter in $staticAdapters) {
+            $formatted = $null
+            $raw = $null
+            foreach ($key in @($adapter.Keys)) {
+                if (-not $formatted -and $formattedByKey.ContainsKey($key)) {
+                    $formatted = $formattedByKey[$key]
+                }
+                if (-not $raw -and $rawByKey.ContainsKey($key)) {
+                    $raw = $rawByKey[$key]
+                }
+            }
+            [void]$adapters.Add([ordered]@{
+                name             = $adapter.Name
+                description      = $adapter.Description
+                status           = $adapter.Status
+                linkSpeedBps     = $adapter.LinkSpeedBps
+                recvBytesPerSec  = $(if ($formatted) { ConvertTo-LongOrNull $formatted.BytesReceivedPersec } else { $null })
+                sentBytesPerSec  = $(if ($formatted) { ConvertTo-LongOrNull $formatted.BytesSentPersec } else { $null })
+                recvTotalBytes   = $(if ($raw) { ConvertTo-LongOrNull $raw.BytesReceivedPersec } else { $null })
+                sentTotalBytes   = $(if ($raw) { ConvertTo-LongOrNull $raw.BytesSentPersec } else { $null })
+            })
+        }
+    } else {
+        foreach ($key in $formattedByKey.Keys) {
+            $formatted = $formattedByKey[$key]
+            if ($formatted.Name -match "isatap|Teredo|Loopback") { continue }
+            $raw = $null
+            if ($rawByKey.ContainsKey($key)) { $raw = $rawByKey[$key] }
+            $bandwidth = ConvertTo-LongOrNull $formatted.CurrentBandwidth
+            if ($null -ne $bandwidth -and $bandwidth -le 0) { $bandwidth = $null }
+            [void]$adapters.Add([ordered]@{
+                name             = ConvertTo-TextOrNull $formatted.Name
+                description      = $null
+                status           = $null
+                linkSpeedBps     = $bandwidth
+                recvBytesPerSec  = ConvertTo-LongOrNull $formatted.BytesReceivedPersec
+                sentBytesPerSec  = ConvertTo-LongOrNull $formatted.BytesSentPersec
+                recvTotalBytes   = $(if ($raw) { ConvertTo-LongOrNull $raw.BytesReceivedPersec } else { $null })
+                sentTotalBytes   = $(if ($raw) { ConvertTo-LongOrNull $raw.BytesSentPersec } else { $null })
+            })
+        }
+    }
+
+    $gateway = $null
+    if ($static) { $gateway = $static.Gateway }
+    return [ordered]@{
+        adapters         = @($adapters.ToArray())
+        gatewayLatencyMs = Get-GatewayLatency -Gateway $gateway
+    }
+}
+
+# ------------------------------------------------------------------- disks
+
+function Get-DiskStatic {
+    return Get-CachedValue -Key "disk-static" -Seconds 20 -Producer {
+        $disks = @()
+        $partitions = @()
+        $volumes = @()
+        $physicalDisks = @()
+        try { $disks = @(Get-Disk -ErrorAction Stop) }
+        catch { Add-AgentWarning ("Get-Disk: {0}" -f $_.Exception.Message) }
+        try { $partitions = @(Get-Partition -ErrorAction Stop) }
+        catch { Add-AgentWarning ("Get-Partition: {0}" -f $_.Exception.Message) }
+        try { $volumes = @(Get-Volume -ErrorAction Stop) }
+        catch { Add-AgentWarning ("Get-Volume: {0}" -f $_.Exception.Message) }
+        try { $physicalDisks = @(Get-PhysicalDisk -ErrorAction Stop) }
+        catch { Add-AgentWarning ("Get-PhysicalDisk: {0}" -f $_.Exception.Message) }
+
+        $volumeByLetter = @{}
+        foreach ($volume in $volumes) {
+            $letter = [string]$volume.DriveLetter
+            if ($letter -match "^[A-Za-z]$") {
+                $volumeByLetter[$letter.ToUpperInvariant()] = $volume
+            }
+        }
+        $physicalById = @{}
+        $physicalByName = @{}
+        foreach ($physical in $physicalDisks) {
+            if ($null -ne $physical.DeviceId) {
+                $physicalById[[string]$physical.DeviceId] = $physical
+            }
+            if ($physical.FriendlyName) {
+                $physicalByName[[string]$physical.FriendlyName] = $physical
+            }
+        }
+
+        $result = New-Object System.Collections.ArrayList
+        foreach ($disk in @($disks | Sort-Object { [int]$_.Number })) {
+            $number = [int]$disk.Number
+            $letters = New-Object System.Collections.ArrayList
+            foreach ($partition in @($partitions | Where-Object { [int]$_.DiskNumber -eq $number })) {
+                $letter = [string]$partition.DriveLetter
+                if ($letter -match "^[A-Za-z]$") {
+                    $upper = $letter.ToUpperInvariant()
+                    if (-not $letters.Contains($upper)) { [void]$letters.Add($upper) }
+                }
+            }
+
+            $labels = New-Object System.Collections.ArrayList
+            $filesystems = New-Object System.Collections.ArrayList
+            $sizeBytes = $null
+            $freeBytes = $null
+            foreach ($letter in $letters) {
+                if (-not $volumeByLetter.ContainsKey($letter)) { continue }
+                $volume = $volumeByLetter[$letter]
+                $label = ConvertTo-TextOrNull $volume.FileSystemLabel
+                if ($label -and -not $labels.Contains($label)) { [void]$labels.Add($label) }
+                $filesystem = ConvertTo-TextOrNull $volume.FileSystem
+                if ($filesystem -and -not $filesystems.Contains($filesystem)) {
+                    [void]$filesystems.Add($filesystem)
+                }
+                if ($null -ne $volume.Size) {
+                    if ($null -eq $sizeBytes) { $sizeBytes = [long]0 }
+                    $sizeBytes += [long]$volume.Size
+                }
+                if ($null -ne $volume.SizeRemaining) {
+                    if ($null -eq $freeBytes) { $freeBytes = [long]0 }
+                    $freeBytes += [long]$volume.SizeRemaining
+                }
+            }
+            if ($null -eq $sizeBytes) {
+                $sizeBytes = ConvertTo-LongOrNull $disk.Size
+            }
+
+            $physical = $null
+            if ($physicalById.ContainsKey([string]$number)) {
+                $physical = $physicalById[[string]$number]
+            } elseif ($disk.FriendlyName -and $physicalByName.ContainsKey([string]$disk.FriendlyName)) {
+                $physical = $physicalByName[[string]$disk.FriendlyName]
+            }
+
+            $model = ConvertTo-TextOrNull $disk.FriendlyName
+            $mediaType = $null
+            $busType = ConvertTo-TextOrNull $disk.BusType
+            $health = ConvertTo-TextOrNull $disk.HealthStatus
+            $operational = $null
+            if ($null -ne $disk.OperationalStatus) {
+                $operational = (@($disk.OperationalStatus) -join ", ")
+            }
+            $firmware = ConvertTo-TextOrNull $disk.FirmwareVersion
+            $serial = $disk.SerialNumber
+            if ($physical) {
+                $physicalName = ConvertTo-TextOrNull $physical.FriendlyName
+                if ($physicalName) { $model = $physicalName }
+                $mediaType = ConvertTo-TextOrNull $physical.MediaType
+                $physicalBus = ConvertTo-TextOrNull $physical.BusType
+                if ($physicalBus) { $busType = $physicalBus }
+                $physicalHealth = ConvertTo-TextOrNull $physical.HealthStatus
+                if ($physicalHealth) { $health = $physicalHealth }
+                if ($null -ne $physical.OperationalStatus) {
+                    $operational = (@($physical.OperationalStatus) -join ", ")
+                }
+                $physicalFirmware = ConvertTo-TextOrNull $physical.FirmwareVersion
+                if ($physicalFirmware) { $firmware = $physicalFirmware }
+                if ($physical.SerialNumber) { $serial = $physical.SerialNumber }
+            }
+            if ([string]::IsNullOrWhiteSpace([string]$operational)) {
+                $operational = $null
+            }
+
+            [void]$result.Add(@{
+                Number            = $number
+                Letters           = @($letters.ToArray())
+                Label             = $(if ($labels.Count -gt 0) { @($labels.ToArray()) -join " / " } else { $null })
+                Filesystem        = $(if ($filesystems.Count -gt 0) { @($filesystems.ToArray()) -join " / " } else { $null })
+                SizeBytes         = $sizeBytes
+                FreeBytes         = $freeBytes
+                Model             = $model
+                MediaType         = $mediaType
+                BusType           = $busType
+                Health            = $health
+                OperationalStatus = $operational
+                Firmware          = $firmware
+                SerialMasked      = Get-MaskedSerial $serial
+            })
+        }
+        return @{ Disks = @($result.ToArray()) }
+    }
+}
+
+function Get-DiskReliability {
+    return Get-CachedValue -Key "disk-reliability" -Seconds 60 -Producer {
+        $map = @{}
+        $physicalDisks = @()
+        try {
+            $physicalDisks = @(Get-PhysicalDisk -ErrorAction Stop)
+        } catch {
+            Add-AgentWarning ("Get-PhysicalDisk(信頼性): {0}" -f $_.Exception.Message)
+            return @{ Map = $map }
+        }
+        $failureCount = 0
+        $index = 0
+        foreach ($physical in $physicalDisks) {
+            try {
+                $counter = Get-StorageReliabilityCounter -PhysicalDisk $physical -ErrorAction Stop |
+                    Select-Object -First 1
+                if ($counter) {
+                    $key = $null
+                    if ($null -ne $counter.DeviceId -and [string]$counter.DeviceId -ne "") {
+                        $key = [string]$counter.DeviceId
+                    } elseif ($null -ne $physical.DeviceId) {
+                        $key = [string]$physical.DeviceId
+                    } else {
+                        $key = [string]$index
+                    }
+                    $temperature = ConvertTo-DoubleOrNull $counter.Temperature
+                    if ($null -ne $temperature -and $temperature -le 0) {
+                        $temperature = $null
+                    }
+                    $map[$key] = @{
+                        TemperatureC = Get-RoundedOrNull $temperature 0
+                        WearPercent  = Get-RoundedOrNull (ConvertTo-DoubleOrNull $counter.Wear) 0
+                        PowerOnHours = ConvertTo-LongOrNull $counter.PowerOnHours
+                        ReadErrors   = ConvertTo-LongOrNull $counter.ReadErrorsTotal
+                        WriteErrors  = ConvertTo-LongOrNull $counter.WriteErrorsTotal
+                    }
+                }
+            } catch {
+                $failureCount++
+            }
+            $index++
+        }
+        if ($failureCount -gt 0) {
+            Add-AgentWarning "StorageReliabilityCounterを取得できませんでした（管理者権限が必要な場合があります）。温度・摩耗などはnullになります。"
+        }
+        return @{ Map = $map }
+    }
+}
+
+function Get-DiskMetrics {
+    $static = Get-DiskStatic
+    $reliability = Get-DiskReliability
+    $reliabilityMap = @{}
+    if ($reliability -and $reliability.Map) { $reliabilityMap = $reliability.Map }
+
+    $formattedByNumber = @{}
+    $instanceByNumber = @{}
+    try {
+        foreach ($instance in @(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction Stop)) {
+            if ($instance.Name -eq "_Total") { continue }
+            if ($instance.Name -match "^(\d+)\s*(.*)$") {
+                $number = [int]$Matches[1]
+                $formattedByNumber[$number] = $instance
+                $instanceByNumber[$number] = [string]$instance.Name
+            }
+        }
+    } catch {
+        Add-AgentWarning ("ディスクカウンター: {0}" -f $_.Exception.Message)
+    }
+
+    # Latency from raw average-timer counter deltas (per instance).
+    $latencyByNumber = @{}
+    try {
+        foreach ($raw in @(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -ErrorAction Stop)) {
+            if ($raw.Name -eq "_Total") { continue }
+            if ($raw.Name -notmatch "^(\d+)\s*(.*)$") { continue }
+            $number = [int]$Matches[1]
+            $instanceName = [string]$raw.Name
+            $readLatencyMs = $null
+            $writeLatencyMs = $null
+            if ($script:PrevDiskRaw.ContainsKey($instanceName) -and
+                [double]$raw.Frequency_PerfTime -gt 0) {
+                $prev = $script:PrevDiskRaw[$instanceName]
+                $frequency = [double]$raw.Frequency_PerfTime
+                $readBaseDelta = [double]$raw.AvgDisksecPerRead_Base - [double]$prev.ReadBase
+                if ($readBaseDelta -gt 0) {
+                    $readLatencyMs = [Math]::Round(
+                        (([double]$raw.AvgDisksecPerRead - [double]$prev.ReadTime) / $frequency) /
+                        $readBaseDelta * 1000.0, 2)
+                }
+                $writeBaseDelta = [double]$raw.AvgDisksecPerWrite_Base - [double]$prev.WriteBase
+                if ($writeBaseDelta -gt 0) {
+                    $writeLatencyMs = [Math]::Round(
+                        (([double]$raw.AvgDisksecPerWrite - [double]$prev.WriteTime) / $frequency) /
+                        $writeBaseDelta * 1000.0, 2)
+                }
+            }
+            $script:PrevDiskRaw[$instanceName] = @{
+                ReadTime  = [double]$raw.AvgDisksecPerRead
+                ReadBase  = [double]$raw.AvgDisksecPerRead_Base
+                WriteTime = [double]$raw.AvgDisksecPerWrite
+                WriteBase = [double]$raw.AvgDisksecPerWrite_Base
+            }
+            $latencyByNumber[$number] = @{
+                ReadMs  = $readLatencyMs
+                WriteMs = $writeLatencyMs
+            }
+        }
+    } catch {
+        Add-AgentWarning ("ディスクレイテンシ: {0}" -f $_.Exception.Message)
+    }
+
+    $staticDisks = @()
+    if ($static -and $static.Disks) { $staticDisks = @($static.Disks) }
+    if ($staticDisks.Count -eq 0) {
+        # Fallback: build entries from performance counter instances only.
+        $fallback = New-Object System.Collections.ArrayList
+        foreach ($number in @($formattedByNumber.Keys | Sort-Object)) {
+            $letters = New-Object System.Collections.ArrayList
+            $instanceName = $instanceByNumber[$number]
+            foreach ($token in @($instanceName -split "\s+")) {
+                if ($token -match "^([A-Za-z]):$") {
+                    [void]$letters.Add($Matches[1].ToUpperInvariant())
+                }
+            }
+            [void]$fallback.Add(@{
+                Number = [int]$number
+                Letters = @($letters.ToArray())
+                Label = $null
+                Filesystem = $null
+                SizeBytes = $null
+                FreeBytes = $null
+                Model = $null
+                MediaType = $null
+                BusType = $null
+                Health = $null
+                OperationalStatus = $null
+                Firmware = $null
+                SerialMasked = $null
+            })
+        }
+        $staticDisks = @($fallback.ToArray())
+    }
+
+    $disks = New-Object System.Collections.ArrayList
+    foreach ($disk in $staticDisks) {
+        $number = [int]$disk.Number
+        $formatted = $null
+        if ($formattedByNumber.ContainsKey($number)) {
+            $formatted = $formattedByNumber[$number]
+        }
+        $instanceName = $null
+        if ($instanceByNumber.ContainsKey($number)) {
+            $instanceName = $instanceByNumber[$number]
+        }
+        $latency = $null
+        if ($latencyByNumber.ContainsKey($number)) {
+            $latency = $latencyByNumber[$number]
+        }
+        $reliabilityInfo = $null
+        if ($reliabilityMap.ContainsKey([string]$number)) {
+            $reliabilityInfo = $reliabilityMap[[string]$number]
+        }
+
+        $usedPercent = $null
+        if ($null -ne $disk.SizeBytes -and $null -ne $disk.FreeBytes -and
+            [long]$disk.SizeBytes -gt 0) {
+            $usedPercent = [Math]::Round(
+                ([long]$disk.SizeBytes - [long]$disk.FreeBytes) /
+                [long]$disk.SizeBytes * 100.0, 1)
+        }
+
+        [void]$disks.Add([ordered]@{
+            instance          = $instanceName
+            letters           = @($disk.Letters)
+            label             = $disk.Label
+            filesystem        = $disk.Filesystem
+            sizeBytes         = ConvertTo-LongOrNull $disk.SizeBytes
+            freeBytes         = ConvertTo-LongOrNull $disk.FreeBytes
+            usedPercent       = $usedPercent
+            activePercent     = $(if ($formatted) { Limit-Percent $formatted.PercentDiskTime } else { $null })
+            readBytesPerSec   = $(if ($formatted) { ConvertTo-LongOrNull $formatted.DiskReadBytesPersec } else { $null })
+            writeBytesPerSec  = $(if ($formatted) { ConvertTo-LongOrNull $formatted.DiskWriteBytesPersec } else { $null })
+            readIops          = $(if ($formatted) { Get-RoundedOrNull (ConvertTo-DoubleOrNull $formatted.DiskReadsPersec) 1 } else { $null })
+            writeIops         = $(if ($formatted) { Get-RoundedOrNull (ConvertTo-DoubleOrNull $formatted.DiskWritesPersec) 1 } else { $null })
+            queueLength       = $(if ($formatted) { ConvertTo-IntOrNull $formatted.CurrentDiskQueueLength } else { $null })
+            readLatencyMs     = $(if ($latency) { $latency.ReadMs } else { $null })
+            writeLatencyMs    = $(if ($latency) { $latency.WriteMs } else { $null })
+            avgTransferBytes  = $(if ($formatted) { ConvertTo-LongOrNull $formatted.AvgDiskBytesPerTransfer } else { $null })
+            model             = $disk.Model
+            mediaType         = $disk.MediaType
+            busType           = $disk.BusType
+            health            = $disk.Health
+            operationalStatus = $disk.OperationalStatus
+            temperatureC      = $(if ($reliabilityInfo) { $reliabilityInfo.TemperatureC } else { $null })
+            wearPercent       = $(if ($reliabilityInfo) { $reliabilityInfo.WearPercent } else { $null })
+            powerOnHours      = $(if ($reliabilityInfo) { $reliabilityInfo.PowerOnHours } else { $null })
+            readErrors        = $(if ($reliabilityInfo) { $reliabilityInfo.ReadErrors } else { $null })
+            writeErrors       = $(if ($reliabilityInfo) { $reliabilityInfo.WriteErrors } else { $null })
+            firmware          = $disk.Firmware
+            serialMasked      = $disk.SerialMasked
+        })
+    }
+    return @($disks.ToArray())
+}
+
+# ------------------------------------------------------- processes / battery
+
+function Get-ProcessMetrics {
+    return Get-CachedValue -Key "processes" -Seconds 2.5 -Producer {
+        $rows = New-Object System.Collections.ArrayList
+        $handles = $null
+        try {
+            $instances = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop)
+            $logical = $script:LogicalProcessors
+            if ($logical -lt 1) { $logical = 1 }
+            foreach ($instance in $instances) {
+                if ($instance.Name -eq "_Total") {
+                    $handles = ConvertTo-LongOrNull $instance.HandleCount
+                    continue
+                }
+                if ($instance.Name -eq "Idle") { continue }
+                $cpuPercent = [double]$instance.PercentProcessorTime / $logical
+                if ($cpuPercent -gt 100) { $cpuPercent = 100 }
+                if ($cpuPercent -lt 0) { $cpuPercent = 0 }
+                $memoryBytes = ConvertTo-LongOrNull $instance.WorkingSetPrivate
+                if ($null -eq $memoryBytes) {
+                    $memoryBytes = ConvertTo-LongOrNull $instance.WorkingSet
+                }
+                $name = [string]$instance.Name -replace "#\d+$", ""
+                [void]$rows.Add(@{
+                    Name        = $name
+                    Pid         = ConvertTo-IntOrNull $instance.IDProcess
+                    CpuPercent  = [Math]::Round($cpuPercent, 1)
+                    MemoryBytes = $memoryBytes
+                })
+            }
+        } catch {
+            Add-AgentWarning ("プロセス一覧: {0}" -f $_.Exception.Message)
+        }
+        $top = New-Object System.Collections.ArrayList
+        $sorted = @($rows | Sort-Object `
+            @{ Expression = { $_.CpuPercent }; Descending = $true },
+            @{ Expression = { $_.MemoryBytes }; Descending = $true } |
+            Select-Object -First 8)
+        foreach ($row in $sorted) {
+            [void]$top.Add([ordered]@{
+                name        = $row.Name
+                pid         = $row.Pid
+                cpuPercent  = $row.CpuPercent
+                memoryBytes = $row.MemoryBytes
+            })
+        }
+        return @{
+            Processes = @($top.ToArray())
+            Handles   = $handles
+        }
+    }
+}
+
+function Get-BatteryMetrics {
+    $result = Get-CachedValue -Key "battery" -Seconds 20 -Producer {
+        $battery = $null
+        try {
+            $batteries = @(Get-CimInstance Win32_Battery -ErrorAction Stop)
+            if ($batteries.Count -gt 0) {
+                $first = $batteries[0]
+                $statusText = $null
+                switch ([int]$first.BatteryStatus) {
+                    1 { $statusText = "Discharging" }
+                    2 { $statusText = "AC" }
+                    3 { $statusText = "FullyCharged" }
+                    4 { $statusText = "Low" }
+                    5 { $statusText = "Critical" }
+                    6 { $statusText = "Charging" }
+                    7 { $statusText = "ChargingAndHigh" }
+                    8 { $statusText = "ChargingAndLow" }
+                    9 { $statusText = "ChargingAndCritical" }
+                    10 { $statusText = "Undefined" }
+                    11 { $statusText = "PartiallyCharged" }
+                    default { $statusText = [string]$first.BatteryStatus }
+                }
+                $battery = [ordered]@{
+                    percent = ConvertTo-IntOrNull $first.EstimatedChargeRemaining
+                    status  = $statusText
+                }
+            }
+        } catch {
+            Add-AgentWarning ("バッテリー: {0}" -f $_.Exception.Message)
+        }
+        return @{ Battery = $battery }
+    }
+    if ($result) { return $result.Battery }
+    return $null
+}
+
+# ------------------------------------------------------------------ collect
+
+function Get-MetricsJson {
+    $now = Get-Date
+    if ($script:MetricsCacheJson -and $script:MetricsCacheExpires -gt $now) {
+        return $script:MetricsCacheJson
+    }
+
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $script:Warnings = New-Object System.Collections.ArrayList
+
+    $systemInfo = Get-SystemInfo
+    $cpu = Get-CpuMetrics -SystemInfo $systemInfo
+    $memory = Get-MemoryMetrics -SystemInfo $systemInfo
+    $gpuResult = Get-GpuMetrics
+    $gpus = @()
+    if ($gpuResult -and $gpuResult.Gpus) { $gpus = @($gpuResult.Gpus) }
+    $network = Get-NetworkMetrics
+    $disks = @(Get-DiskMetrics)
+    $processResult = Get-ProcessMetrics
+    $processes = @()
+    $handles = $null
+    if ($processResult) {
+        if ($processResult.Processes) { $processes = @($processResult.Processes) }
+        $handles = $processResult.Handles
+    }
+    $battery = Get-BatteryMetrics
+
+    $uptimeSec = $null
+    if ($systemInfo -and $systemInfo.BootTime) {
+        $uptimeSec = [long][Math]::Max(0, ($now - $systemInfo.BootTime).TotalSeconds)
+    }
+
+    $stopwatch.Stop()
+
+    $metrics = [ordered]@{
+        schema    = 1
+        timestamp = $now.ToString("o")
+        hostname  = $env:COMPUTERNAME
+        uptimeSec = $uptimeSec
+        os        = [ordered]@{
+            caption      = $(if ($systemInfo) { $systemInfo.OsCaption } else { $null })
+            version      = $(if ($systemInfo) { $systemInfo.OsVersion } else { $null })
+            build        = $(if ($systemInfo) { $systemInfo.OsBuild } else { $null })
+            architecture = $(if ($systemInfo) { $systemInfo.Architecture } else { $null })
+        }
+        cpu       = [ordered]@{
+            name         = $(if ($systemInfo) { $systemInfo.CpuName } else { $null })
+            cores        = $(if ($systemInfo) { $systemInfo.CpuCores } else { $null })
+            threads      = $(if ($systemInfo) { $systemInfo.CpuThreads } else { $null })
+            usagePercent = $cpu.UsagePercent
+            perCore      = @($cpu.PerCore)
+            clockMHz     = $cpu.ClockMHz
+            maxClockMHz  = $(if ($systemInfo) { $systemInfo.MaxClockMHz } else { $null })
+            queueLength  = $cpu.QueueLength
+            processes    = $cpu.Processes
+            threadsCount = $cpu.ThreadsCount
+            handles      = $handles
+        }
+        memory    = $memory
+        gpus      = @($gpus)
+        network   = $network
+        disks     = @($disks)
+        processes = @($processes)
+        battery   = $battery
+        agent     = [ordered]@{
+            version      = $AgentVersion
+            port         = $Port
+            startedAt    = $script:StartedAt
+            collectionMs = [long]$stopwatch.ElapsedMilliseconds
+            warnings     = @($script:Warnings.ToArray())
+        }
+    }
+
+    $json = $metrics | ConvertTo-Json -Depth 8 -Compress
+    $script:MetricsCacheJson = $json
+    $script:MetricsCacheExpires = (Get-Date).AddMilliseconds(900)
+    return $json
+}
+
+# --------------------------------------------------------------------- HTTP
+
+function Test-AllowedOrigin {
+    param([string]$Origin)
+    if ([string]::IsNullOrWhiteSpace($Origin)) { return $true }
+    if ($Origin -eq "https://aoi-avent.github.io") { return $true }
+    if ($Origin -match "^http://(127\.0\.0\.1|localhost)(:\d+)?$") { return $true }
+    return $false
+}
+
+function Send-Response {
+    param(
+        $Context,
+        [int]$StatusCode,
+        [string]$ContentType,
+        [string]$Body,
+        [string]$Origin
+    )
+    $response = $Context.Response
+    try {
+        $response.StatusCode = $StatusCode
+        if ($ContentType) { $response.ContentType = $ContentType }
+        if (-not [string]::IsNullOrWhiteSpace($Origin) -and
+            (Test-AllowedOrigin -Origin $Origin)) {
+            $response.Headers["Access-Control-Allow-Origin"] = $Origin
+            $response.Headers["Access-Control-Allow-Private-Network"] = "true"
+            $response.Headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
+            $response.Headers["Access-Control-Allow-Headers"] = "Content-Type"
+            $response.Headers["Access-Control-Max-Age"] = "600"
+            $response.Headers["Vary"] = "Origin"
+        }
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Body)
+        $response.ContentLength64 = $bytes.Length
+        if ($bytes.Length -gt 0) {
+            $response.OutputStream.Write($bytes, 0, $bytes.Length)
+        }
+    } catch {
+        # Client disconnected etc. Nothing useful to do.
+    } finally {
+        try { $response.OutputStream.Close() } catch { }
+        try { $response.Close() } catch { }
+    }
+}
+
+function Get-RootPageHtml {
+    $uptimeMinutes = [int][Math]::Floor(((Get-Date) - $script:StartedAtDate).TotalMinutes)
+    $html = @"
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aoi PC Monitor Agent</title>
+<style>
+body { font-family: "Segoe UI", "Yu Gothic UI", sans-serif; margin: 2rem; line-height: 1.7; }
+code { background: #eee; padding: 0.1em 0.4em; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>Aoi PC Monitor Agent</h1>
+<p>ローカル監視エージェントは動作中です（読み取り専用、127.0.0.1のみ）。</p>
+<ul>
+<li>バージョン: $AgentVersion</li>
+<li>ポート: $Port</li>
+<li>起動時刻: $($script:StartedAtDate.ToString("yyyy-MM-dd HH:mm:ss"))</li>
+<li>稼働時間: 約 $uptimeMinutes 分</li>
+<li>メトリクスAPI: <code>/api/metrics</code></li>
+<li>ヘルスチェック: <code>/api/health</code></li>
+</ul>
+<p><a href="https://aoi-avent.github.io/">スタートページを開く</a>（PCモニターはそちらで表示します）</p>
+</body>
+</html>
+"@
+    return $html
+}
+
+$listener = New-Object System.Net.HttpListener
+$listener.Prefixes.Add("http://127.0.0.1:$Port/")
+try {
+    $listener.Start()
+} catch {
+    Write-Host "エージェントを起動できませんでした: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "ポート $Port が他のアプリに使われていないか確認してください。"
+    Write-Host "権限エラーの場合は、管理者PowerShellで次を一度だけ実行すると使えるようになります:"
+    Write-Host "  netsh http add urlacl url=http://127.0.0.1:$Port/ user=$env:USERNAME"
+    exit 1
+}
+
+Write-Host "Aoi PC Monitor Agent v$AgentVersion" -ForegroundColor Cyan
+Write-Host "  http://127.0.0.1:$Port/  (127.0.0.1のみ、読み取り専用)"
+Write-Host "  スタートページ https://aoi-avent.github.io/ のPCモニターから接続できます。"
+Write-Host "  終了するには Ctrl+C を押してください。"
+
+try {
+    while ($listener.IsListening) {
+        $context = $null
+        try {
+            $context = $listener.GetContext()
+        } catch {
+            break
+        }
+        try {
+            $request = $context.Request
+            $path = $request.Url.AbsolutePath
+            if ($path.Length -gt 1) { $path = $path.TrimEnd("/") }
+            $method = $request.HttpMethod.ToUpperInvariant()
+            $origin = $request.Headers["Origin"]
+            $isApi = $path.StartsWith("/api/")
+
+            if ($isApi -and -not (Test-AllowedOrigin -Origin $origin)) {
+                $body = [ordered]@{
+                    error = "origin_not_allowed"
+                    message = "このOriginからのアクセスは許可されていません。"
+                } | ConvertTo-Json -Depth 4 -Compress
+                Send-Response -Context $context -StatusCode 403 `
+                    -ContentType "application/json; charset=utf-8" -Body $body -Origin $null
+                continue
+            }
+
+            if ($method -eq "OPTIONS") {
+                Send-Response -Context $context -StatusCode 204 `
+                    -ContentType $null -Body "" -Origin $origin
+                continue
+            }
+
+            if ($method -ne "GET") {
+                $body = [ordered]@{
+                    error = "method_not_allowed"
+                    message = "GETのみ対応しています。"
+                } | ConvertTo-Json -Depth 4 -Compress
+                Send-Response -Context $context -StatusCode 405 `
+                    -ContentType "application/json; charset=utf-8" -Body $body -Origin $origin
+                continue
+            }
+
+            switch ($path) {
+                "/api/metrics" {
+                    try {
+                        $json = Get-MetricsJson
+                        Send-Response -Context $context -StatusCode 200 `
+                            -ContentType "application/json; charset=utf-8" `
+                            -Body $json -Origin $origin
+                    } catch {
+                        $body = [ordered]@{
+                            error = "collection_failed"
+                            message = $_.Exception.Message
+                        } | ConvertTo-Json -Depth 4 -Compress
+                        Send-Response -Context $context -StatusCode 500 `
+                            -ContentType "application/json; charset=utf-8" `
+                            -Body $body -Origin $origin
+                    }
+                }
+                "/api/health" {
+                    $body = [ordered]@{
+                        status    = "ok"
+                        version   = $AgentVersion
+                        port      = $Port
+                        startedAt = $script:StartedAt
+                        uptimeSec = [long][Math]::Max(0, ((Get-Date) - $script:StartedAtDate).TotalSeconds)
+                        timestamp = (Get-Date).ToString("o")
+                    } | ConvertTo-Json -Depth 4 -Compress
+                    Send-Response -Context $context -StatusCode 200 `
+                        -ContentType "application/json; charset=utf-8" `
+                        -Body $body -Origin $origin
+                }
+                "/" {
+                    Send-Response -Context $context -StatusCode 200 `
+                        -ContentType "text/html; charset=utf-8" `
+                        -Body (Get-RootPageHtml) -Origin $origin
+                }
+                default {
+                    $body = [ordered]@{
+                        error = "not_found"
+                        message = "見つかりません。"
+                    } | ConvertTo-Json -Depth 4 -Compress
+                    Send-Response -Context $context -StatusCode 404 `
+                        -ContentType "application/json; charset=utf-8" `
+                        -Body $body -Origin $origin
+                }
+            }
+        } catch {
+            Write-Host ("リクエスト処理エラー: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
+            if ($context) {
+                try {
+                    $body = [ordered]@{
+                        error = "internal_error"
+                        message = $_.Exception.Message
+                    } | ConvertTo-Json -Depth 4 -Compress
+                    Send-Response -Context $context -StatusCode 500 `
+                        -ContentType "application/json; charset=utf-8" -Body $body -Origin $null
+                } catch { }
+            }
+        }
+    }
+} finally {
+    try { $listener.Stop() } catch { }
+    try { $listener.Close() } catch { }
+    Write-Host "エージェントを終了しました。"
+}
