@@ -1173,19 +1173,40 @@ function demoData() {
     cpu: { name: "Intel Core i5-10400", cores: 6, threads: 12,
       usagePercent: wave(12, 58, 7), perCore: Array.from({ length: 12 }, (_, i) => wave(5, 85, 3 + i * 0.7)),
       clockMHz: 2900 + wave(0, 1200, 11), maxClockMHz: 2900, queueLength: spike > 0.7 ? 3 : 0,
-      processes: 238, threadsCount: 3412, handles: 118204 },
+      processes: 238, threadsCount: 3412, handles: 118204,
+      userPercent: wave(6, 38, 7), privilegedPercent: wave(3, 18, 5),
+      interruptPercent: wave(0.1, 0.9, 3), dpcPercent: wave(0.05, 0.6, 4),
+      contextSwitchesPerSec: Math.round(wave(42000, 180000, 6)),
+      systemCallsPerSec: Math.round(wave(9000, 42000, 5)),
+      cacheL2KB: 1536, cacheL3KB: 12288, socket: "LGA1200", manufacturer: "GenuineIntel",
+      virtualizationFirmwareEnabled: true, hypervisorPresent: false,
+      family: 6, model: 165, stepping: 5, architecture: "x64", dataWidth: 64, addressWidth: 64 },
     memory: { totalBytes: 31.8 * GB, usedBytes: wave(13.5, 17.5, 23) * GB, freeBytes: 0,
       usagePercent: wave(42, 55, 23), committedBytes: 21.4 * GB, commitLimitBytes: 42 * GB,
-      cacheBytes: 6.2 * GB, pageFiles: [{ name: "D:\\pagefile.sys", allocatedMB: 8192, usedMB: 612, peakMB: 1040 }] },
+      cacheBytes: 6.2 * GB, availableBytes: wave(14, 18, 23) * GB,
+      pageFaultsPerSec: Math.round(wave(1200, 24000, 4)), pagesPerSec: Math.round(wave(0, 320, 5)),
+      poolPagedBytes: 0.62 * GB, poolNonpagedBytes: 0.48 * GB,
+      standbyCacheBytes: 5.4 * GB, modifiedPageListBytes: 0.21 * GB, freeZeroPageListBytes: 1.1 * GB,
+      dimms: [
+        { capacityBytes: 16 * GB, speedMHz: 2666, manufacturer: "Micron", partNumber: "16ATF2G64AZ-2G6E1 (デモ)", slot: "DIMM 1", serialMasked: "****A1B2", formFactor: "DIMM" },
+        { capacityBytes: 16 * GB, speedMHz: 2666, manufacturer: "Micron", partNumber: "16ATF2G64AZ-2G6E1 (デモ)", slot: "DIMM 3", serialMasked: "****C3D4", formFactor: "DIMM" }],
+      pageFiles: [{ name: "D:\\pagefile.sys", allocatedMB: 8192, usedMB: 612, peakMB: 1040 }] },
     gpus: [{ name: "NVIDIA GeForce GTX 1650 SUPER", usagePercent: wave(8, 72, 5),
       memoryUsedBytes: wave(1.8, 3.4, 17) * GB, memoryTotalBytes: 4 * GB,
       temperatureC: Math.round(wave(38, 57, 19)), powerW: Math.round(wave(18, 86, 5)),
-      clockMHz: 1530, source: "nvidia-smi (デモ)" }],
+      clockMHz: 1530, source: "nvidia-smi (デモ)",
+      fanPercent: Math.round(wave(30, 62, 9)), powerLimitW: 100,
+      clockGraphicsMHz: Math.round(wave(1395, 1785, 5)), clockMemoryMHz: 7001,
+      encoderPercent: Math.round(wave(0, 38, 8)), decoderPercent: Math.round(wave(0, 22, 6)),
+      pcieGen: 3, pcieWidth: 16, driverVersion: "566.36 (デモ)", throttleReasons: "0x0000000000000000",
+      vbiosVersion: "90.16.3B.00.37 (デモ)", serialMasked: "****9F8E", computeCapability: "7.5" }],
     network: { adapters: [{ name: "イーサネット", description: "Realtek PCIe GbE Family Controller",
         status: "Up", linkSpeedBps: 1e9,
         recvBytesPerSec: wave(0.2, 38, 4) * 1024 * 1024, sentBytesPerSec: wave(0.1, 6, 6) * 1024 * 1024,
-        recvTotalBytes: 812 * GB, sentTotalBytes: 96 * GB }],
-      gatewayLatencyMs: wave(1, 4, 13) },
+        recvTotalBytes: 812 * GB, sentTotalBytes: 96 * GB,
+        packetsRecvPerSec: Math.round(wave(800, 24000, 4)), packetsSentPerSec: Math.round(wave(600, 9000, 6)),
+        errors: 0, discards: 0, ipv4: "192.168.1.23", macMasked: "**:**:**:**:1A:2B", dhcpEnabled: true }],
+      gatewayLatencyMs: wave(1, 4, 13), tcpEstablished: 87, tcpListening: 42 },
     disks: [
       { instance: "1 C:", letters: ["C:"], label: "", filesystem: "NTFS", sizeBytes: 237 * GB, freeBytes: 38.5 * GB,
         usedPercent: 83.8, activePercent: wave(1, 22, 3), readBytesPerSec: wave(0.1, 42, 3) * 1024 ** 2,
@@ -1193,7 +1214,10 @@ function demoData() {
         readLatencyMs: wave(0.1, 0.8, 3), writeLatencyMs: wave(0.2, 1.4, 4), avgTransferBytes: 65536,
         model: "NVMe SSD (デモ)", mediaType: "SSD", busType: "NVMe", health: "Healthy", operationalStatus: "OK",
         temperatureC: 41, wearPercent: 12, powerOnHours: 9200, readErrors: 0, writeErrors: 0,
-        firmware: "—", serialMasked: "****1234" },
+        firmware: "—", serialMasked: "****1234", readQueue: 0, writeQueue: 0,
+        splitIoPerSec: 12, idlePercent: wave(78, 99, 3), partitionStyle: "GPT", diskNumber: 1,
+        spindleRpm: null, logicalSectorSize: 512, physicalSectorSize: 4096,
+        allocatedSizeBytes: 237 * GB, interfaceType: "NVMe" },
       { instance: "0 D:", letters: ["D:"], label: "", filesystem: "NTFS", sizeBytes: 894 * GB, freeBytes: 37.9 * GB,
         usedPercent: 95.8, activePercent: spike > 0.55 ? 100 : wave(38, 62, 2),
         readBytesPerSec: (spike > 0.55 ? 6.4 : wave(90, 165, 2)) * 1024 ** 2, writeBytesPerSec: 16 * 1024,
@@ -1201,7 +1225,19 @@ function demoData() {
         readLatencyMs: spike > 0.55 ? 443 : wave(1.2, 3.4, 2), writeLatencyMs: wave(0.4, 2, 3),
         avgTransferBytes: 131072, model: "KIOXIA-EXCERIA SATA SSD", mediaType: "SSD", busType: "SATA",
         health: "Healthy", operationalStatus: "OK", temperatureC: 36, wearPercent: 28,
-        powerOnHours: 15400, readErrors: 0, writeErrors: 0, firmware: "—", serialMasked: "****5678" },
+        powerOnHours: 15400, readErrors: 0, writeErrors: 0, firmware: "—", serialMasked: "****5678",
+        readQueue: spike > 0.55 ? 13 : 0, writeQueue: 0, splitIoPerSec: Math.round(wave(20, 240, 2)),
+        idlePercent: spike > 0.55 ? 0 : wave(38, 62, 2), partitionStyle: "GPT", diskNumber: 0,
+        spindleRpm: null, logicalSectorSize: 512, physicalSectorSize: 4096,
+        allocatedSizeBytes: 894 * GB, interfaceType: "SATA",
+        smart: { source: "smartctl (デモ)", attributes: [
+          { id: 5, name: "Reallocated_Sector_Ct", value: 100, worst: 100, raw: 0 },
+          { id: 9, name: "Power_On_Hours", value: 98, worst: 98, raw: 15400 },
+          { id: 12, name: "Power_Cycle_Count", value: 99, worst: 99, raw: 842 },
+          { id: 194, name: "Temperature_Celsius", value: 64, worst: 52, raw: 36 },
+          { id: 199, name: "UDMA_CRC_Error_Count", value: 100, worst: 100, raw: 0 },
+          { id: 231, name: "SSD_Life_Left", value: 72, worst: 72, raw: 72 },
+          { id: 241, name: "Total_LBAs_Written", value: 100, worst: 100, raw: 48291038442 } ] } },
       { instance: "3 E:", letters: ["E:"], label: "", filesystem: "NTFS", sizeBytes: 1810 * GB, freeBytes: 46.2 * GB,
         usedPercent: 97.4, activePercent: wave(20, 92, 2.4), readBytesPerSec: wave(1, 12, 3) * 1024 ** 2,
         writeBytesPerSec: wave(8, 148, 2.4) * 1024 ** 2, readIops: 90, writeIops: 640, queueLength: 2,
@@ -1217,11 +1253,32 @@ function demoData() {
         firmware: "—", serialMasked: "****3456" }
     ],
     processes: [
-      { name: "chrome", pid: 12044, cpuPercent: wave(2, 14, 4), memoryBytes: 2.4 * GB },
-      { name: "explorer", pid: 8120, cpuPercent: wave(0.5, 6, 3), memoryBytes: 0.42 * GB },
-      { name: "Illustrator", pid: 15320, cpuPercent: wave(1, 9, 8), memoryBytes: 1.8 * GB },
-      { name: "steam", pid: 9912, cpuPercent: wave(0.2, 3, 6), memoryBytes: 0.55 * GB }
+      { name: "chrome", pid: 12044, cpuPercent: wave(2, 14, 4), memoryBytes: 2.4 * GB, ioBytesPerSec: wave(0.1, 8, 4) * 1024 ** 2, threads: 142, handles: 5210, pageFaultsPerSec: 840 },
+      { name: "explorer", pid: 8120, cpuPercent: wave(0.5, 6, 3), memoryBytes: 0.42 * GB, ioBytesPerSec: wave(0, 2, 3) * 1024 ** 2, threads: 96, handles: 3400, pageFaultsPerSec: 210 },
+      { name: "Illustrator", pid: 15320, cpuPercent: wave(1, 9, 8), memoryBytes: 1.8 * GB, ioBytesPerSec: wave(0, 24, 8) * 1024 ** 2, threads: 88, handles: 2900, pageFaultsPerSec: 1500 },
+      { name: "steam", pid: 9912, cpuPercent: wave(0.2, 3, 6), memoryBytes: 0.55 * GB, ioBytesPerSec: wave(0, 1, 6) * 1024 ** 2, threads: 64, handles: 2100, pageFaultsPerSec: 120 }
     ],
+    topMemoryProcesses: [
+      { name: "chrome", pid: 12044, cpuPercent: wave(2, 14, 4), memoryBytes: 2.4 * GB, ioBytesPerSec: 2 * 1024 ** 2 },
+      { name: "Illustrator", pid: 15320, cpuPercent: wave(1, 9, 8), memoryBytes: 1.8 * GB, ioBytesPerSec: 6 * 1024 ** 2 },
+      { name: "steamwebhelper", pid: 26424, cpuPercent: 2.1, memoryBytes: 0.31 * GB, ioBytesPerSec: 0 }
+    ],
+    system: { manufacturer: "LENOVO (デモ)", model: "IdeaCentre G5 14IMB05",
+      motherboard: "3717 (デモ)", motherboardManufacturer: "LENOVO", motherboardSerialMasked: "****WXYZ",
+      biosVersion: "O4NKT19A (デモ)", biosManufacturer: "LENOVO", biosDate: "2021-03-16",
+      installDate: "2024-06-02", lastBoot: "2026-12-22 08:14",
+      displays: [{ name: "DELL U2720Q (デモ)", width: 3840, height: 2160, refreshHz: 60 },
+                 { name: "汎用 PnP モニター (デモ)", width: 1920, height: 1080, refreshHz: 60 }],
+      servicesRunning: 148, usbDeviceCount: 23, eventErrorsLastHour: 2,
+      timeZone: "(UTC+09:00) 大阪、札幌、東京", locale: "ja-JP", powerPlan: "バランス",
+      secureBoot: true, tpmPresent: true, bootMode: "UEFI" },
+    sensors: { source: "LibreHardwareMonitor (デモ)", items: [
+      { hardware: "Intel Core i5-10400", name: "CPU Package", type: "Temperature", value: wave(42, 68, 11), unit: "°C" },
+      { hardware: "Intel Core i5-10400", name: "CPU Core #1", type: "Temperature", value: wave(40, 66, 11), unit: "°C" },
+      { hardware: "Intel Core i5-10400", name: "CPU Package", type: "Power", value: wave(18, 65, 7), unit: "W" },
+      { hardware: "マザーボード", name: "Fan #1", type: "Fan", value: wave(820, 1240, 9), unit: "RPM" },
+      { hardware: "マザーボード", name: "Voltage #1", type: "Voltage", value: 1.184, unit: "V" },
+      { hardware: "KIOXIA-EXCERIA", name: "Temperature", type: "Temperature", value: 36, unit: "°C" } ] },
     battery: null,
     agent: { version: "demo", port: 17321, startedAt: new Date().toISOString(), collectionMs: 42, warnings: [] }
   };
@@ -1243,6 +1300,12 @@ function diskCard(d) {
     ["通電時間", d.powerOnHours != null ? Number(d.powerOnHours).toLocaleString() + " 時間" : null],
     ["読み取りエラー", d.readErrors], ["書き込みエラー", d.writeErrors],
     ["平均転送サイズ", d.avgTransferBytes ? fmtBytes(d.avgTransferBytes) : null],
+    ["キュー 読/書", d.readQueue != null ? d.readQueue + " / " + (d.writeQueue ?? "—") : null],
+    ["アイドル時間", d.idlePercent != null ? fmtPct(d.idlePercent, 1) : null],
+    ["分割I/O", d.splitIoPerSec != null ? fmtNum(d.splitIoPerSec) + " /秒" : null],
+    ["パーティション形式", d.partitionStyle],
+    ["ディスク番号", d.diskNumber],
+    ["回転数", d.spindleRpm ? fmtNum(d.spindleRpm) + " rpm" : null],
     ["ファームウェア", d.firmware], ["シリアル（末尾）", d.serialMasked],
     ["状態", [d.health, d.operationalStatus].filter(Boolean).join(" / ")]
   ].filter(([, v]) => v != null && v !== "");
@@ -1275,8 +1338,181 @@ function diskCard(d) {
     <details data-disk="${esc(key)}" ${monOpenDetails.has(key) ? "open" : ""}>
       <summary>詳細（温度・消耗度・エラーなど）</summary>
       <table>${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</table>
+      ${d.smart && (d.smart.attributes || []).length ? `<div class="ksub" style="margin:8px 0 2px;font-weight:700">
+        SMART属性（${esc(d.smart.source || "smartctl")}）</div>
+        <table><tr><th>ID</th><th>項目</th><th>現在</th><th>最悪</th><th>生値</th></tr>
+        ${d.smart.attributes.map((a) => `<tr><td>${esc(a.id ?? "—")}</td><td>${esc(a.name || "")}</td>
+          <td>${esc(a.value ?? "—")}</td><td>${esc(a.worst ?? "—")}</td><td>${esc(a.raw ?? "—")}</td></tr>`).join("")}
+        </table>` : ""}
     </details>
   </article>`;
+}
+
+
+function kvTable(rows) {
+  const r = rows.filter(([, v]) => v != null && v !== "" && v !== "—");
+  if (!r.length) return '<div class="ksub">取得できませんでした。</div>';
+  return `<table>${r.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</table>`;
+}
+const fmtNum = (v) => v == null ? null : Number(v).toLocaleString();
+const fmtPerSec = (v) => v == null ? null : Number(v).toLocaleString() + " /秒";
+
+function detailCards(data) {
+  const cpu = data.cpu || {}, mem = data.memory || {}, gpu = (data.gpus || [])[0] || {};
+  const net = data.network || {}, sys = data.system || {};
+  const histMax = (a) => a && a.length ? Math.max(...a) : null;
+  const histAvg = (a) => a && a.length ? a.reduce((s, v) => s + v, 0) / a.length : null;
+  const cards = [];
+
+  cards.push(`<div class="mon-card"><h3>CPU 詳細</h3>${kvTable([
+    ["ユーザー時間", fmtPct(cpu.userPercent, 1)], ["カーネル時間", fmtPct(cpu.privilegedPercent, 1)],
+    ["割り込み時間", fmtPct(cpu.interruptPercent, 2)], ["DPC時間", fmtPct(cpu.dpcPercent, 2)],
+    ["コンテキストスイッチ", fmtPerSec(cpu.contextSwitchesPerSec)],
+    ["システムコール", fmtPerSec(cpu.systemCallsPerSec)],
+    ["実効クロック", cpu.clockMHz ? (cpu.clockMHz / 1000).toFixed(2) + " GHz" : null],
+    ["定格クロック", cpu.maxClockMHz ? (cpu.maxClockMHz / 1000).toFixed(2) + " GHz" : null],
+    ["L2キャッシュ", cpu.cacheL2KB ? fmtNum(cpu.cacheL2KB) + " KB" : null],
+    ["L3キャッシュ", cpu.cacheL3KB ? fmtNum(cpu.cacheL3KB) + " KB" : null],
+    ["ソケット", cpu.socket], ["メーカー", cpu.manufacturer],
+    ["仮想化（ファームウェア）", cpu.virtualizationFirmwareEnabled == null ? null
+      : cpu.virtualizationFirmwareEnabled ? "有効" : "無効"],
+    ["ハイパーバイザー", cpu.hypervisorPresent == null ? null : cpu.hypervisorPresent ? "動作中" : "なし"],
+    ["セッション最大 / 平均", histMax(monHist.cpu) != null
+      ? fmtPct(histMax(monHist.cpu)) + " / " + fmtPct(histAvg(monHist.cpu)) : null]
+  ])}</div>`);
+
+  cards.push(`<div class="mon-card"><h3>メモリ 詳細</h3>${kvTable([
+    ["利用可能", fmtBytes(mem.availableBytes)],
+    ["コミット", fmtBytes(mem.committedBytes) + " / " + fmtBytes(mem.commitLimitBytes)],
+    ["システムキャッシュ", fmtBytes(mem.cacheBytes)],
+    ["スタンバイキャッシュ", fmtBytes(mem.standbyCacheBytes)],
+    ["変更済みページリスト", fmtBytes(mem.modifiedPageListBytes)],
+    ["空き+ゼロページリスト", fmtBytes(mem.freeZeroPageListBytes)],
+    ["ページプール", fmtBytes(mem.poolPagedBytes)],
+    ["非ページプール", fmtBytes(mem.poolNonpagedBytes)],
+    ["ページフォールト", fmtPerSec(mem.pageFaultsPerSec)],
+    ["ページング I/O", fmtPerSec(mem.pagesPerSec)],
+    ...(mem.dimms || []).map((d, i) => [
+      "DIMM" + (i + 1) + (d.slot ? "（" + d.slot + "）" : ""),
+      [fmtBytes(d.capacityBytes), d.speedMHz ? d.speedMHz + " MHz" : null,
+       d.manufacturer, d.partNumber].filter(Boolean).join(" ・ ") || null])
+  ])}</div>`);
+
+  cards.push(`<div class="mon-card"><h3>GPU 詳細</h3>${kvTable([
+    ["モデル", gpu.name], ["使用率", fmtPct(gpu.usagePercent)],
+    ["エンコーダー", fmtPct(gpu.encoderPercent)], ["デコーダー", fmtPct(gpu.decoderPercent)],
+    ["VRAM", gpu.memoryTotalBytes ? fmtBytes(gpu.memoryUsedBytes) + " / " + fmtBytes(gpu.memoryTotalBytes) : null],
+    ["温度", gpu.temperatureC != null ? gpu.temperatureC + " °C" : null],
+    ["ファン", fmtPct(gpu.fanPercent)],
+    ["消費電力", gpu.powerW != null ? Math.round(gpu.powerW) + " W" +
+      (gpu.powerLimitW ? " / 上限 " + Math.round(gpu.powerLimitW) + " W" : "") : null],
+    ["グラフィックスクロック", gpu.clockGraphicsMHz ? fmtNum(gpu.clockGraphicsMHz) + " MHz" : null],
+    ["メモリクロック", gpu.clockMemoryMHz ? fmtNum(gpu.clockMemoryMHz) + " MHz" : null],
+    ["PCIeリンク", gpu.pcieGen ? "Gen" + gpu.pcieGen + " x" + (gpu.pcieWidth ?? "?") : null],
+    ["ドライバ", gpu.driverVersion],
+    ["スロットル理由", gpu.throttleReasons && !/^(0x0+|None)$/i.test(gpu.throttleReasons) ? gpu.throttleReasons : null],
+    ["セッション最大 / 平均", histMax(monHist.gpu) != null
+      ? fmtPct(histMax(monHist.gpu)) + " / " + fmtPct(histAvg(monHist.gpu)) : null]
+  ])}</div>`);
+
+  cards.push(`<div class="mon-card"><h3>ネットワーク 詳細</h3>${kvTable([
+    ["ゲートウェイ応答", net.gatewayLatencyMs != null ? fmtMs(net.gatewayLatencyMs) : null],
+    ["TCP接続中", fmtNum(net.tcpEstablished)], ["TCP待受中", fmtNum(net.tcpListening)],
+    ...(net.adapters || []).flatMap((a) => [
+      [(a.name || a.description || "アダプタ") + " IPv4", a.ipv4],
+      [(a.name || "アダプタ") + " リンク速度", a.linkSpeedBps ? (a.linkSpeedBps / 1e9) + " Gbps" : null],
+      [(a.name || "アダプタ") + " パケット", a.packetsRecvPerSec != null
+        ? "受信 " + fmtNum(a.packetsRecvPerSec) + " / 送信 " + fmtNum(a.packetsSentPerSec ?? 0) + " /秒" : null],
+      [(a.name || "アダプタ") + " エラー/破棄", (a.errors || a.discards)
+        ? fmtNum(a.errors || 0) + " / " + fmtNum(a.discards || 0) + " /秒" : null],
+      [(a.name || "アダプタ") + " 累計送信", fmtBytes(a.sentTotalBytes)]
+    ])
+  ])}</div>`);
+
+  cards.push(`<div class="mon-card"><h3>システム</h3>${kvTable([
+    ["メーカー / モデル", [sys.manufacturer, sys.model].filter(Boolean).join(" ") || null],
+    ["マザーボード", [sys.motherboardManufacturer, sys.motherboard].filter(Boolean).join(" ") || null],
+    ["BIOS", [sys.biosManufacturer, sys.biosVersion, sys.biosDate].filter(Boolean).join(" ") || null],
+    ["OS", [(data.os || {}).caption, (data.os || {}).build ? "build " + data.os.build : null,
+      (data.os || {}).architecture].filter(Boolean).join(" ・ ") || null],
+    ["インストール日", sys.installDate], ["最終起動", sys.lastBoot],
+    ["稼働時間", fmtUptime(data.uptimeSec)],
+    ...(sys.displays || []).map((d, i) => ["ディスプレイ" + (i + 1),
+      [d.name, d.width && d.height ? d.width + "×" + d.height : null,
+       d.refreshHz ? d.refreshHz + " Hz" : null].filter(Boolean).join(" ・ ") || null]),
+    ["実行中サービス", fmtNum(sys.servicesRunning)],
+    ["USBデバイス", sys.usbDeviceCount != null ? fmtNum(sys.usbDeviceCount) + " 件" : null],
+    ["直近1時間のイベントエラー", sys.eventErrorsLastHour != null
+      ? fmtNum(sys.eventErrorsLastHour) + " 件" : null],
+    ["電源プラン", sys.powerPlan],
+    ["バッテリー", data.battery ? fmtPct(data.battery.percent) +
+      (data.battery.fullChargeCapacityMWh && data.battery.designCapacityMWh
+        ? "（満充電 " + fmtNum(data.battery.fullChargeCapacityMWh) + " / 設計 " +
+          fmtNum(data.battery.designCapacityMWh) + " mWh）" : "") : null]
+  ])}</div>`);
+
+  const sensors = data.sensors && data.sensors.items;
+  if (sensors && sensors.length) {
+    const byHw = {};
+    sensors.forEach((s) => { (byHw[s.hardware || "センサー"] ||= []).push(s); });
+    cards.push(`<div class="mon-card"><h3>センサー（${esc(data.sensors.source || "")}）</h3>` +
+      Object.entries(byHw).map(([hw, items]) =>
+        `<div class="ksub" style="margin:6px 0 2px;font-weight:700">${esc(hw)}</div>` +
+        kvTable(items.map((s) => [s.name,
+          s.value != null ? (Math.round(s.value * 100) / 100) + (s.unit ? " " + s.unit : "") : null]))
+      ).join("") + "</div>");
+  } else {
+    cards.push(`<div class="mon-card"><h3>センサー（温度・ファン・電圧）</h3>
+      <div class="ksub">Libre Hardware Monitor のWebサーバー（ポート8085）を有効にして起動すると、
+      CPU温度・ファン回転数・電圧などがここに自動で表示されます。</div></div>`);
+  }
+
+  if ((data.topMemoryProcesses || []).length) {
+    cards.push(`<div class="mon-card"><h3>プロセス（メモリ上位）</h3>
+      <table><tr><th>名前</th><th>PID</th><th>CPU</th><th>メモリ</th><th>I/O</th></tr>
+      ${data.topMemoryProcesses.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.pid ?? "—"}</td>
+        <td>${fmtPct(p.cpuPercent, 1)}</td><td>${fmtBytes(p.memoryBytes)}</td>
+        <td>${fmtRate(p.ioBytesPerSec)}</td></tr>`).join("")}</table></div>`);
+  }
+  return cards.join("");
+}
+
+function zukanCard(data) {
+  const cpu = data.cpu || {}, mem = data.memory || {}, gpu = (data.gpus || [])[0] || {};
+  const sys = data.system || {}, agent = data.agent || {};
+  const rows = [
+    ["CPU ファミリー / モデル / ステッピング",
+      [cpu.family, cpu.model, cpu.stepping].some((v) => v != null)
+        ? [cpu.family ?? "?", cpu.model ?? "?", cpu.stepping ?? "?"].join(" / ") : null],
+    ["CPU アーキテクチャ", cpu.architecture],
+    ["CPU データ幅 / アドレス幅", cpu.dataWidth ? cpu.dataWidth + " / " + (cpu.addressWidth ?? "?") + " bit" : null],
+    ["マザーボード シリアル（末尾）", sys.motherboardSerialMasked],
+    ["ブートモード", sys.bootMode],
+    ["セキュアブート", sys.secureBoot == null ? null : sys.secureBoot ? "有効" : "無効"],
+    ["TPM", sys.tpmPresent == null ? null : sys.tpmPresent ? "あり" : "なし"],
+    ["タイムゾーン", sys.timeZone], ["ロケール", sys.locale],
+    ["GPU VBIOS", gpu.vbiosVersion], ["GPU シリアル（末尾）", gpu.serialMasked],
+    ["GPU Compute Capability", gpu.computeCapability],
+    ...(mem.dimms || []).map((d, i) => ["DIMM" + (i + 1) + " シリアル（末尾）/ 形状",
+      [d.serialMasked, d.formFactor].filter(Boolean).join(" ・ ") || null]),
+    ...((data.network || {}).adapters || []).map((a) => [
+      (a.name || "アダプタ") + " MAC（末尾）/ DHCP",
+      [a.macMasked, a.dhcpEnabled == null ? null : a.dhcpEnabled ? "DHCP" : "固定"].filter(Boolean).join(" ・ ") || null]),
+    ...(data.disks || []).map((d) => [
+      (d.letters || []).join(" ") + " セクタサイズ（論理/物理）",
+      d.logicalSectorSize ? d.logicalSectorSize + " / " + (d.physicalSectorSize ?? "?") + " B" : null]),
+    ...(data.disks || []).map((d) => [
+      (d.letters || []).join(" ") + " 割当サイズ / 接続方式",
+      [fmtBytes(d.allocatedSizeBytes), d.interfaceType].filter(Boolean).join(" ・ ") || null]),
+    ["プロセス総数 / スレッド / ハンドル",
+      cpu.processes != null ? fmtNum(cpu.processes) + " / " + fmtNum(cpu.threadsCount) +
+        " / " + fmtNum(cpu.handles) : null],
+    ["エージェント", agent.version ? "v" + agent.version + " ・ ポート " + (agent.port ?? "?") +
+      (agent.collectionMs != null ? " ・ 収集 " + Math.round(agent.collectionMs) + "ms" : "") +
+      (agent.snapshotAgeMs != null ? " ・ 鮮度 " + Math.round(agent.snapshotAgeMs) + "ms" : "") : null],
+    ["ホスト名", data.hostname]
+  ];
+  return `<div class="mon-card"><h3>${rpg() ? "📖 誰得図鑑" : "詳細図鑑（誰得情報）"}</h3>${kvTable(rows)}</div>`;
 }
 
 function renderMonitor(data, mode) {
@@ -1356,9 +1592,10 @@ function renderMonitor(data, mode) {
           <td>${fmtRate(a.sentBytesPerSec)}</td><td>${fmtBytes(a.recvTotalBytes)}</td></tr>`).join("")}
         </table></div>
       <div class="mon-card"><h3>${rpg() ? "たたかっている相手（プロセス CPU上位）" : "プロセス（CPU上位）"}</h3>
-        <table><tr><th>名前</th><th>PID</th><th>CPU</th><th>メモリ</th></tr>
+        <table><tr><th>名前</th><th>PID</th><th>CPU</th><th>メモリ</th><th>I/O</th></tr>
         ${(data.processes || []).map((p) => `<tr><td>${esc(p.name)}</td><td>${p.pid ?? "—"}</td>
-          <td>${fmtPct(p.cpuPercent, 1)}</td><td>${fmtBytes(p.memoryBytes)}</td></tr>`).join("")}
+          <td>${fmtPct(p.cpuPercent, 1)}</td><td>${fmtBytes(p.memoryBytes)}</td>
+          <td>${fmtRate(p.ioBytesPerSec)}</td></tr>`).join("")}
         </table>
         <div class="ksub" style="margin-top:7px;color:#666;font-size:11.5px">
           プロセス ${cpu.processes ?? "—"} ・ スレッド ${cpu.threadsCount ?? "—"} ・ ハンドル ${cpu.handles != null ? Number(cpu.handles).toLocaleString() : "—"}
@@ -1366,9 +1603,11 @@ function renderMonitor(data, mode) {
           ${data.battery ? `<br>バッテリー ${fmtPct(data.battery.percent)}（${esc(data.battery.status || "")}）` : ""}
         </div></div>
     </div>
+    <h2 class="mon-sec" style="margin-top:16px">${rpg() ? "くわしいステータス" : "詳細ステータス"} <small>CPU内訳・メモリ内訳・GPU詳細・システム・センサー</small></h2>
+    <div class="mon-cols">${detailCards(data)}${zukanCard(data)}</div>
     ${warnings.length ? `<div class="mon-offline" style="margin-top:14px"><h2>取得できなかった項目</h2>
       ${warnings.map((w) => esc(w)).join("<br>")}
-      <br><small>CPU温度・ファン・電圧はWindows標準APIでは取得できないため表示されません（Libre Hardware Monitor連携は今後の候補です）。</small></div>` : ""}
+      <br><small>CPU温度・ファン・電圧は、Libre Hardware Monitor のWebサーバー（8085）を有効にするとセンサー欄に表示されます。</small></div>` : ""}
     <div class="mon-settings">
       <span>エージェントURL</span>
       <input id="monitorUrlInput" value="${esc(monitorUrl)}" spellcheck="false">
