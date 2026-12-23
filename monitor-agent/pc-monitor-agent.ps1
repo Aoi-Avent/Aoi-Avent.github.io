@@ -31,7 +31,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.7.0"
+$AgentVersion = "1.7.1"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -59,6 +59,7 @@ if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
         CollectionMode    = $null
         FastPath          = $null
         PoolState         = $null
+        FastPathDetail    = $null
         WatchdogRestarts  = 0
         ConsecutiveWatchdogRestarts = 0
         LastWatchdogRestartUtc = $null
@@ -90,6 +91,7 @@ if (Get-Variable -Name "RefreshSharedState" -ErrorAction SilentlyContinue) {
         LastCompletedUtc = $null
         WorkerRestarts = 0
         LastWorkerRestartUtc = $null
+        SmartDiagnostics = $null
     })
 }
 try { $script:SharedState.Refresh = $script:RefreshState } catch { }
@@ -97,6 +99,7 @@ foreach ($pair in @(
     @("ActiveGeneration", 0), @("ForceSerial", $false),
     @("CollectorHeartbeatUtc", $null), @("LastCollectionUtc", $null),
     @("CollectionMode", $null), @("FastPath", $null), @("PoolState", $null),
+    @("FastPathDetail", $null),
     @("WatchdogRestarts", 0), @("ConsecutiveWatchdogRestarts", 0),
     @("LastWatchdogRestartUtc", $null))) {
     if (-not $script:SharedState.ContainsKey($pair[0])) {
@@ -105,7 +108,7 @@ foreach ($pair in @(
 }
 foreach ($pair in @(
     @("LastCompletedUtc", $null), @("WorkerRestarts", 0),
-    @("LastWorkerRestartUtc", $null))) {
+    @("LastWorkerRestartUtc", $null), @("SmartDiagnostics", $null))) {
     if (-not $script:RefreshState.ContainsKey($pair[0])) {
         $script:RefreshState[$pair[0]] = $pair[1]
     }
@@ -408,8 +411,11 @@ function Invoke-ProcessCapture {
             return $null
         }
         $stdout = ""
+        $stderr = ""
         try { $stdout = $stdoutTask.Result } catch { }
-        return @{ ExitCode = $process.ExitCode; StdOut = $stdout }
+        try { $stderr = $stderrTask.Result } catch { }
+        return @{ ExitCode = $process.ExitCode; StdOut = $stdout
+                  StdErr = $stderr }
     } catch {
         return $null
     } finally {
@@ -515,7 +521,14 @@ function Get-VolatileJobDefinitions {
 
 function Get-FastCounterSpecs {
     # Property name (same as the CIM row property) -> candidate
-    # counter names, English first, then known Japanese names.
+    # counter names, English first, then Japanese variants.
+    # v1.7.1: the v1.7.0 Japanese guesses used forms like
+    # 受信バイト数/秒 while real Japanese Windows exposes
+    # 受信バイト/秒 (no 数), 使用可能なバイト数 (not 使用可能),
+    # etc., so exact matching failed. Candidates are now matched
+    # after normalization (see ConvertTo-CounterNameKey) and the
+    # variant list is wider; shape-based category discovery in
+    # Resolve-FastSection is the final safety net.
     return @{
         cpu = @{
             Categories = @("Processor", "プロセッサ",
@@ -527,7 +540,7 @@ function Get-FastCounterSpecs {
                 PercentUserTime = @("% User Time", "% ユーザー時間")
                 PercentPrivilegedTime = @("% Privileged Time", "% 特権時間")
                 PercentInterruptTime = @("% Interrupt Time", "% 割り込み時間")
-                PercentDPCTime = @("% DPC Time", "% DPC 時間")
+                PercentDPCTime = @("% DPC Time", "% DPC 時間", "% DPC時間")
             }
         }
         memory = @{
@@ -535,34 +548,38 @@ function Get-FastCounterSpecs {
             Multi = $false
             Required = @("AvailableBytes")
             Counters = [ordered]@{
-                AvailableBytes = @("Available Bytes", "使用可能バイト数")
-                CommittedBytes = @("Committed Bytes", "コミット済みバイト数")
-                CommitLimit = @("Commit Limit", "コミット制限")
+                AvailableBytes = @("Available Bytes", "使用可能なバイト数", "使用可能バイト数", "利用可能なバイト数")
+                CommittedBytes = @("Committed Bytes", "コミット済みバイト数", "コミットされたバイト数")
+                CommitLimit = @("Commit Limit", "コミット制限", "コミット リミット")
                 CacheBytes = @("Cache Bytes", "キャッシュ バイト数")
                 PageFaultsPersec = @("Page Faults/sec", "ページ フォルト/秒")
                 PagesPersec = @("Pages/sec", "ページ/秒")
-                PoolPagedBytes = @("Pool Paged Bytes", "プール ページ バイト数")
-                PoolNonpagedBytes = @("Pool Nonpaged Bytes", "プール非ページ バイト数")
-                StandbyCacheNormalPriorityBytes = @("Standby Cache Normal Priority Bytes", "スタンバイ キャッシュ通常優先度バイト数")
+                PoolPagedBytes = @("Pool Paged Bytes", "プール ページ バイト数", "プール ページド バイト数")
+                PoolNonpagedBytes = @("Pool Nonpaged Bytes", "プール非ページ バイト数", "プール 非ページド バイト数")
+                StandbyCacheNormalPriorityBytes = @("Standby Cache Normal Priority Bytes", "スタンバイ キャッシュ通常優先度バイト数", "スタンバイ キャッシュ通常優先順位バイト数")
                 StandbyCacheReserveBytes = @("Standby Cache Reserve Bytes", "スタンバイ キャッシュ予備バイト数")
                 StandbyCacheCoreBytes = @("Standby Cache Core Bytes", "スタンバイ キャッシュ コア バイト数")
-                ModifiedPageListBytes = @("Modified Page List Bytes", "変更ページ リスト バイト数")
+                ModifiedPageListBytes = @("Modified Page List Bytes", "変更ページ リスト バイト数", "変更されたページ リスト バイト数")
                 FreeAndZeroPageListBytes = @("Free & Zero Page List Bytes", "空きおよびゼロ ページ リスト バイト数")
             }
         }
         network = @{
-            Categories = @("Network Interface", "ネットワーク インターフェイス")
+            Categories = @("Network Interface", "ネットワーク インターフェイス", "ネットワークインターフェイス")
             Multi = $true
-            Required = @("BytesReceivedPersec", "BytesSentPersec")
+            # Either direction alone still makes the section useful;
+            # requiring both dropped the whole section in v1.7.0
+            # when one name variant missed.
+            Required = @()
+            RequiredAny = @("BytesReceivedPersec|BytesSentPersec")
             Counters = [ordered]@{
-                BytesReceivedPersec = @("Bytes Received/sec", "受信バイト数/秒")
-                BytesSentPersec = @("Bytes Sent/sec", "送信バイト数/秒")
-                PacketsReceivedPersec = @("Packets Received/sec", "受信パケット数/秒")
-                PacketsSentPersec = @("Packets Sent/sec", "送信パケット数/秒")
-                PacketsReceivedErrors = @("Packets Received Errors", "受信パケット エラー数")
-                PacketsOutboundErrors = @("Packets Outbound Errors", "送信パケット エラー数")
-                PacketsReceivedDiscarded = @("Packets Received Discarded", "破棄された受信パケット数")
-                PacketsOutboundDiscarded = @("Packets Outbound Discarded", "破棄された送信パケット数")
+                BytesReceivedPersec = @("Bytes Received/sec", "受信バイト/秒", "受信バイト数/秒")
+                BytesSentPersec = @("Bytes Sent/sec", "送信バイト/秒", "送信バイト数/秒")
+                PacketsReceivedPersec = @("Packets Received/sec", "受信パケット/秒", "受信パケット数/秒")
+                PacketsSentPersec = @("Packets Sent/sec", "送信パケット/秒", "送信パケット数/秒")
+                PacketsReceivedErrors = @("Packets Received Errors", "受信パケット エラー", "受信パケット エラー数")
+                PacketsOutboundErrors = @("Packets Outbound Errors", "送信パケット エラー", "送信パケット エラー数")
+                PacketsReceivedDiscarded = @("Packets Received Discarded", "破棄された受信パケット", "破棄された受信パケット数")
+                PacketsOutboundDiscarded = @("Packets Outbound Discarded", "破棄された送信パケット", "破棄された送信パケット数")
                 CurrentBandwidth = @("Current Bandwidth", "現在の帯域幅")
             }
         }
@@ -573,17 +590,17 @@ function Get-FastCounterSpecs {
             Counters = [ordered]@{
                 PercentDiskTime = @("% Disk Time", "% ディスク時間")
                 PercentIdleTime = @("% Idle Time", "% アイドル時間")
-                DiskReadBytesPersec = @("Disk Read Bytes/sec", "ディスク読み取りバイト数/秒")
-                DiskWriteBytesPersec = @("Disk Write Bytes/sec", "ディスク書き込みバイト数/秒")
-                DiskReadsPersec = @("Disk Reads/sec", "ディスク読み取り数/秒")
-                DiskWritesPersec = @("Disk Writes/sec", "ディスク書き込み数/秒")
+                DiskReadBytesPersec = @("Disk Read Bytes/sec", "ディスク読み取りバイト/秒", "ディスク読み取りバイト数/秒")
+                DiskWriteBytesPersec = @("Disk Write Bytes/sec", "ディスク書き込みバイト/秒", "ディスク書き込みバイト数/秒")
+                DiskReadsPersec = @("Disk Reads/sec", "ディスク読み取り/秒", "ディスク読み取り数/秒")
+                DiskWritesPersec = @("Disk Writes/sec", "ディスク書き込み/秒", "ディスク書き込み数/秒")
                 CurrentDiskQueueLength = @("Current Disk Queue Length", "現在のディスク キューの長さ")
-                AvgDiskBytesPerTransfer = @("Avg. Disk Bytes/Transfer", "平均ディスク バイト数/転送")
+                AvgDiskBytesPerTransfer = @("Avg. Disk Bytes/Transfer", "平均ディスク バイト/転送", "平均ディスク バイト数/転送")
                 AvgDiskReadQueueLength = @("Avg. Disk Read Queue Length", "平均ディスク読み取りキューの長さ")
                 AvgDiskWriteQueueLength = @("Avg. Disk Write Queue Length", "平均ディスク書き込みキューの長さ")
                 SplitIOPerSec = @("Split IO/sec", "分割 I/O/秒")
-                AvgDisksecPerRead = @("Avg. Disk sec/Read", "平均ディスク秒数/読み取り")
-                AvgDisksecPerWrite = @("Avg. Disk sec/Write", "平均ディスク秒数/書き込み")
+                AvgDisksecPerRead = @("Avg. Disk sec/Read", "平均ディスク秒/読み取り", "平均ディスク秒数/読み取り")
+                AvgDisksecPerWrite = @("Avg. Disk sec/Write", "平均ディスク秒/書き込み", "平均ディスク秒数/書き込み")
             }
         }
         system = @{
@@ -601,14 +618,226 @@ function Get-FastCounterSpecs {
     }
 }
 
+$script:FastPathDetail = [ordered]@{}
+$script:FastDetailLogged = @{}
+$script:FastCategoryCatalog = $null
+$script:FastCategoryCatalogUtc = [DateTime]::MinValue
+
+function ConvertTo-CounterNameKey {
+    # Normalize a counter/category name for matching: case, spaces
+    # and punctuation are dropped and known Japanese wording
+    # variants are folded (バイト数->バイト, 読み取り->読取, ...),
+    # so 受信バイト数/秒 and 受信バイト/秒 compare equal.
+    param([string]$Name)
+    if ([string]::IsNullOrEmpty($Name)) { return "" }
+    $key = $Name.ToLowerInvariant()
+    $key = $key -replace '[\s　\.,&"\(\)\[\]\-_]', ""
+    $key = $key.Replace("バイト数", "バイト")
+    $key = $key.Replace("パケット数", "パケット")
+    $key = $key.Replace("秒数", "秒")
+    $key = $key.Replace("キューの長さ", "キュー長")
+    $key = $key.Replace("キュー長さ", "キュー長")
+    $key = $key.Replace("優先順位", "優先度")
+    $key = $key.Replace("非ページド", "非ページ")
+    $key = $key.Replace("ページド", "ページ")
+    $key = $key.Replace("変更された", "変更")
+    $key = $key.Replace("利用可能", "使用可能")
+    $key = $key.Replace("コミットされた", "コミット済み")
+    $key = $key.Replace("読み取り", "読取")
+    $key = $key.Replace("書き込み", "書込")
+    return $key
+}
+
+function Get-CounterMapForNames {
+    # Match spec properties against the counter names a category
+    # actually exposes. Exact normalized match first, then a
+    # guarded containment match. Returns map + missing required.
+    param($Spec, [string[]]$AvailableNames)
+    $byKey = @{}
+    foreach ($name in @($AvailableNames)) {
+        $k = ConvertTo-CounterNameKey $name
+        if ($k -and -not $byKey.ContainsKey($k)) { $byKey[$k] = $name }
+    }
+    $counterMap = @{}
+    foreach ($property in $Spec.Counters.Keys) {
+        $found = $null
+        foreach ($candidate in @($Spec.Counters[$property])) {
+            $ck = ConvertTo-CounterNameKey $candidate
+            if ($byKey.ContainsKey($ck)) { $found = $byKey[$ck]; break }
+        }
+        if (-not $found) {
+            # Containment fallback, guarded so read/write and
+            # received/sent can never cross-match and short names
+            # (キャッシュバイト) do not swallow longer ones
+            # (スタンバイキャッシュ...バイト).
+            $best = $null
+            foreach ($candidate in @($Spec.Counters[$property])) {
+                $ck = ConvertTo-CounterNameKey $candidate
+                if ($ck.Length -lt 4) { continue }
+                foreach ($ak in @($byKey.Keys)) {
+                    if ($ak -eq $ck) { continue }
+                    $contains = ($ak.Contains($ck) -or $ck.Contains($ak))
+                    if (-not $contains) { continue }
+                    $shorter = [Math]::Min($ak.Length, $ck.Length)
+                    $longer = [Math]::Max($ak.Length, $ck.Length)
+                    if ($shorter -lt ($longer * 0.6)) { continue }
+                    $cross = $false
+                    foreach ($pair in @(@("読取","書込"), @("受信","送信"),
+                            @("read","write"), @("received","sent"))) {
+                        if (($ck.Contains($pair[0]) -and
+                                $ak.Contains($pair[1])) -or
+                            ($ck.Contains($pair[1]) -and
+                                $ak.Contains($pair[0]))) {
+                            $cross = $true
+                        }
+                    }
+                    if ($cross) { continue }
+                    if (-not $best -or $ak.Length -lt $best.Length) {
+                        $best = $ak
+                    }
+                }
+                if ($best) { break }
+            }
+            if ($best) { $found = $byKey[$best] }
+        }
+        if ($found) { $counterMap[$property] = $found }
+    }
+    $missing = New-Object System.Collections.ArrayList
+    foreach ($required in @($Spec.Required)) {
+        if (-not $counterMap.ContainsKey($required)) {
+            [void]$missing.Add($required)
+        }
+    }
+    if ($Spec.ContainsKey("RequiredAny")) {
+        foreach ($group in @($Spec.RequiredAny)) {
+            $anyFound = $false
+            foreach ($option in ($group -split "\|")) {
+                if ($counterMap.ContainsKey($option)) { $anyFound = $true }
+            }
+            if (-not $anyFound) { [void]$missing.Add($group) }
+        }
+    }
+    return @{
+        CounterMap = $counterMap
+        Missing    = @($missing.ToArray())
+        Matched    = $counterMap.Count
+    }
+}
+
+function Get-FastCategoryCatalog {
+    # Enumerate every performance category once (cached 5 min):
+    # name, instance names, exposed counter names. Only built when
+    # the named-category resolution fails, so the normal path
+    # never pays for it. Shape matching over this catalog is what
+    # rescues sections whose localized names were guessed wrong.
+    if ($script:FastCategoryCatalog -and
+        ([DateTime]::UtcNow -
+            $script:FastCategoryCatalogUtc).TotalMinutes -lt 5) {
+        return $script:FastCategoryCatalog
+    }
+    $entries = New-Object System.Collections.ArrayList
+    foreach ($category in
+            @([System.Diagnostics.PerformanceCounterCategory]::GetCategories())) {
+        try {
+            $instances = @()
+            $counterNames = @()
+            $isMulti = $false
+            try {
+                $isMulti = ($category.CategoryType -eq
+                    [System.Diagnostics.PerformanceCounterCategoryType]::MultiInstance)
+            } catch { }
+            if ($isMulti) {
+                try { $instances = @($category.GetInstanceNames()) }
+                catch { $instances = @() }
+                if ($instances.Count -eq 0) { continue }
+                $sample = @($category.GetCounters($instances[0]))
+            } else {
+                $sample = @($category.GetCounters())
+            }
+            foreach ($counter in $sample) {
+                $counterNames += [string]$counter.CounterName
+                try { $counter.Dispose() } catch { }
+            }
+            [void]$entries.Add(@{
+                Name         = [string]$category.CategoryName
+                Multi        = $isMulti
+                Instances    = @($instances)
+                CounterNames = @($counterNames)
+            })
+        } catch {
+            continue
+        }
+    }
+    $script:FastCategoryCatalog = @($entries.ToArray())
+    $script:FastCategoryCatalogUtc = [DateTime]::UtcNow
+    return $script:FastCategoryCatalog
+}
+
+function Test-FastCategoryShape {
+    # Instance-shape fingerprint per section, used to pick the
+    # right category out of the full catalog without trusting
+    # localized names.
+    param([string]$Key, $Entry)
+    $instances = @($Entry.Instances)
+    switch ($Key) {
+        "cpu" {
+            if (-not $Entry.Multi) { return $false }
+            if ($instances -notcontains "_Total") { return $false }
+            foreach ($i in $instances) {
+                if ($i -match "^\d+(,\d+)?$") { return $true }
+            }
+            return $false
+        }
+        "memory" {
+            if ($Entry.Multi) { return $false }
+            $byteCounters = @($Entry.CounterNames | Where-Object {
+                $_ -match "バイト|Bytes" })
+            return ($byteCounters.Count -ge 5)
+        }
+        "network" {
+            if (-not $Entry.Multi) { return $false }
+            foreach ($i in $instances) {
+                if ($i -ne "_Total" -and $i -notmatch "^\d+\s") {
+                    $rateCounters = @($Entry.CounterNames | Where-Object {
+                        $_ -match "バイト|Bytes" })
+                    if ($rateCounters.Count -ge 2) { return $true }
+                }
+            }
+            return $false
+        }
+        "disk" {
+            if (-not $Entry.Multi) { return $false }
+            foreach ($i in $instances) {
+                if ($i -match "^\d+\s+\S") { return $true }
+            }
+            return $false
+        }
+        "system" {
+            if ($Entry.Multi) { return $false }
+            foreach ($n in @($Entry.CounterNames)) {
+                if ($n -match "キュー|Queue|コンテキスト|Context") {
+                    return $true
+                }
+            }
+            return $false
+        }
+    }
+    return $false
+}
+
 function Resolve-FastSection {
-    # Find a category whose exposed counter names cover the
-    # required properties. Returns @{ CategoryName; CounterMap }
-    # or $null when nothing matches (caller falls back to CIM).
+    # Resolve a section to a concrete category + counter map.
+    # Order: named categories (English/Japanese candidates), then
+    # shape matching over the full category catalog. Always
+    # returns a diagnostic record; Resolved is $null on failure
+    # and Reason says why (v1.7.0 failed silently into CIM).
     param([string]$Key, $Spec)
+    $best = $null
+    $tried = New-Object System.Collections.ArrayList
     foreach ($categoryName in @($Spec.Categories)) {
         try {
             if (-not [System.Diagnostics.PerformanceCounterCategory]::Exists($categoryName)) {
+                [void]$tried.Add("$categoryName(なし)")
                 continue
             }
             $category = New-Object `
@@ -616,45 +845,155 @@ function Resolve-FastSection {
             $instanceNames = @("")
             if ($Spec.Multi) {
                 $instanceNames = @($category.GetInstanceNames())
-                if ($instanceNames.Count -eq 0) { continue }
+                if ($instanceNames.Count -eq 0) {
+                    [void]$tried.Add("$categoryName(インスタンスなし)")
+                    continue
+                }
             }
-            $sample = $null
             if ($Spec.Multi) {
                 $sample = @($category.GetCounters($instanceNames[0]))
             } else {
                 $sample = @($category.GetCounters())
             }
-            $available = @{}
+            $available = @()
             foreach ($counter in $sample) {
-                $available[[string]$counter.CounterName] = $true
+                $available += [string]$counter.CounterName
                 try { $counter.Dispose() } catch { }
             }
-            $counterMap = @{}
-            foreach ($property in $Spec.Counters.Keys) {
-                foreach ($candidate in @($Spec.Counters[$property])) {
-                    if ($available.ContainsKey($candidate)) {
-                        $counterMap[$property] = $candidate
-                        break
+            $match = Get-CounterMapForNames -Spec $Spec `
+                -AvailableNames $available
+            [void]$tried.Add(("{0}(一致{1}/不足:{2})" -f
+                $categoryName, $match.Matched,
+                (@($match.Missing) -join ",")))
+            if ($match.Missing.Count -eq 0 -and $match.Matched -gt 0) {
+                return @{
+                    Resolved = @{
+                        CategoryName = $categoryName
+                        CounterMap   = $match.CounterMap
+                        Method       = "name"
+                        Missing      = @($match.Missing)
+                        Matched      = $match.Matched
                     }
+                    Reason = $null
                 }
             }
-            $missingRequired = $false
-            foreach ($required in @($Spec.Required)) {
-                if (-not $counterMap.ContainsKey($required)) {
-                    $missingRequired = $true
+            if (-not $best -or $match.Matched -gt $best.Matched) {
+                $best = @{
+                    CategoryName = $categoryName
+                    Matched      = $match.Matched
+                    Missing      = @($match.Missing)
                 }
-            }
-            if ($missingRequired) { continue }
-            if ($counterMap.Count -eq 0) { continue }
-            return @{
-                CategoryName = $categoryName
-                CounterMap   = $counterMap
             }
         } catch {
+            [void]$tried.Add("$categoryName(例外: $($_.Exception.Message))")
             continue
         }
     }
-    return $null
+    # Shape discovery over the whole catalog.
+    try {
+        $shapeBest = $null
+        foreach ($entry in @(Get-FastCategoryCatalog)) {
+            if (-not (Test-FastCategoryShape -Key $Key -Entry $entry)) {
+                continue
+            }
+            $match = Get-CounterMapForNames -Spec $Spec `
+                -AvailableNames @($entry.CounterNames)
+            if ($match.Missing.Count -gt 0) {
+                if (-not $best -or $match.Matched -gt $best.Matched) {
+                    $best = @{
+                        CategoryName = $entry.Name
+                        Matched      = $match.Matched
+                        Missing      = @($match.Missing)
+                    }
+                }
+                continue
+            }
+            # Prefer the canonical category when several match
+            # equally (Network Interface over Network Adapter,
+            # Processor over Processor Information).
+            $score = $match.Matched * 10
+            if ($Key -eq "network" -and
+                $entry.Name -match "Interface|インターフェイス") {
+                $score += 5
+            }
+            if ($Key -eq "cpu" -and
+                $entry.Name -notmatch "Information|情報") {
+                $score += 5
+            }
+            if (-not $shapeBest -or $score -gt $shapeBest.Score) {
+                $shapeBest = @{
+                    CategoryName = $entry.Name
+                    CounterMap   = $match.CounterMap
+                    Method       = "shape"
+                    Missing      = @($match.Missing)
+                    Matched      = $match.Matched
+                    Score        = $score
+                }
+            }
+        }
+        if ($shapeBest) {
+            return @{ Resolved = $shapeBest; Reason = $null }
+        }
+    } catch {
+        [void]$tried.Add("カテゴリ列挙(例外: $($_.Exception.Message))")
+    }
+    $reason = "カテゴリを解決できません"
+    if ($best) {
+        $reason += ("（最有力 {0}: 一致{1}件、不足 {2}）" -f
+            $best.CategoryName, $best.Matched,
+            (@($best.Missing) -join ","))
+    }
+    $reason += " 試行: " + (@($tried.ToArray()) -join " / ")
+    return @{ Resolved = $null; Reason = $reason }
+}
+
+function Set-FastDetail {
+    # Per-section fast-path diagnostics, surfaced in
+    # agent.fastPathDetail, /api/health and (on transitions) the
+    # console, so a silent permanent CIM fallback cannot recur.
+    param(
+        [string]$Key,
+        [string]$Status,
+        [string]$Category,
+        [string]$Method,
+        [string]$Reason,
+        $Matched,
+        $Missing
+    )
+    $script:FastPathDetail[$Key] = [ordered]@{
+        status   = $Status
+        category = $Category
+        method   = $Method
+        matched  = $Matched
+        missing  = @($Missing)
+        reason   = $Reason
+    }
+    $summaryParts = New-Object System.Collections.ArrayList
+    foreach ($section in @("cpu", "memory", "network", "disk", "system")) {
+        if (-not $script:FastPathDetail.Contains($section)) { continue }
+        $d = $script:FastPathDetail[$section]
+        $text = "{0}={1}" -f $section, $d.status
+        if ($d.category) { $text += "($($d.category))" }
+        if ($d.reason) { $text += ": $($d.reason)" }
+        [void]$summaryParts.Add($text)
+    }
+    try {
+        $script:SharedState.FastPathDetail =
+            (@($summaryParts.ToArray()) -join "; ")
+    } catch { }
+    $logKey = "$Status|$Category|" + ($Reason -replace "\d+", "N")
+    if ($script:FastDetailLogged[$Key] -ne $logKey) {
+        $script:FastDetailLogged[$Key] = $logKey
+        try {
+            if ($Status -eq "performance-counter") {
+                Write-Host ("[fastpath] {0}: {1}（{2}）で取得中" -f
+                    $Key, $Category, $Method) -ForegroundColor DarkGray
+            } else {
+                Write-Host ("[fastpath] {0}: 高速取得を使えません: {1}" -f
+                    $Key, $Reason) -ForegroundColor Yellow
+            }
+        } catch { }
+    }
 }
 
 function New-FastInstanceCounters {
@@ -666,17 +1005,23 @@ function New-FastInstanceCounters {
             $Resolved.CounterMap.ContainsKey($_) })
     }
     foreach ($property in $wantedProperties) {
-        if ([string]::IsNullOrEmpty($InstanceName)) {
-            $counter = New-Object System.Diagnostics.PerformanceCounter(
-                $Resolved.CategoryName, $Resolved.CounterMap[$property], $true)
-        } else {
-            $counter = New-Object System.Diagnostics.PerformanceCounter(
-                $Resolved.CategoryName, $Resolved.CounterMap[$property],
-                $InstanceName, $true)
+        # One bad counter must not drop the whole section; the
+        # property simply stays null for this instance.
+        try {
+            if ([string]::IsNullOrEmpty($InstanceName)) {
+                $counter = New-Object System.Diagnostics.PerformanceCounter(
+                    $Resolved.CategoryName, $Resolved.CounterMap[$property], $true)
+            } else {
+                $counter = New-Object System.Diagnostics.PerformanceCounter(
+                    $Resolved.CategoryName, $Resolved.CounterMap[$property],
+                    $InstanceName, $true)
+            }
+            # Warmup: rate counters return 0 on the first NextValue.
+            try { [void]$counter.NextValue() } catch { }
+            $counters[$property] = $counter
+        } catch {
+            continue
         }
-        # Warmup: rate counters return 0 on the first NextValue.
-        try { [void]$counter.NextValue() } catch { }
-        $counters[$property] = $counter
     }
     return $counters
 }
@@ -752,20 +1097,29 @@ function Read-FastSection {
             LastEnumerateUtc = [DateTime]::MinValue
             NextResolveUtc   = [DateTime]::MinValue
             FailStreak       = 0
+            ResolveReason    = $null
         }
     }
     $state = $script:FastSections[$Key]
     if (-not $state.Resolved) {
         if ([DateTime]::UtcNow -lt $state.NextResolveUtc) {
-            throw "高速経路のカテゴリが未解決です: $Key"
+            throw ("高速経路のカテゴリが未解決です: {0}（{1}）" -f
+                $Key, $state.ResolveReason)
         }
-        $state.Resolved = Resolve-FastSection -Key $Key -Spec $state.Spec
+        $resolution = Resolve-FastSection -Key $Key -Spec $state.Spec
+        $state.Resolved = $resolution.Resolved
         if (-not $state.Resolved) {
-            # Re-resolution is comparatively expensive; retry at
-            # most once a minute, CIM covers the section meanwhile.
-            $state.NextResolveUtc = [DateTime]::UtcNow.AddSeconds(60)
-            throw "高速経路のカテゴリが見つかりません: $Key"
+            $state.ResolveReason = $resolution.Reason
+            # Retry resolution every 15s (catalog is cached 5min,
+            # so this is cheap); CIM covers the section meanwhile.
+            $state.NextResolveUtc = [DateTime]::UtcNow.AddSeconds(15)
+            Set-FastDetail -Key $Key -Status "unresolved" `
+                -Category $null -Method $null `
+                -Reason $resolution.Reason -Matched 0 -Missing @()
+            throw ("高速経路のカテゴリが見つかりません: {0}（{1}）" -f
+                $Key, $resolution.Reason)
         }
+        $state.ResolveReason = $null
         $state.LastEnumerateUtc = [DateTime]::MinValue
     }
     if (([DateTime]::UtcNow - $state.LastEnumerateUtc).TotalSeconds -ge 30) {
@@ -818,6 +1172,11 @@ function Read-FastSection {
     if ($rows.Count -eq 0) {
         throw "高速経路の行が0件です: $Key"
     }
+    Set-FastDetail -Key $Key -Status "performance-counter" `
+        -Category $state.Resolved.CategoryName `
+        -Method $state.Resolved.Method -Reason $null `
+        -Matched $state.Resolved.Matched `
+        -Missing @($state.Resolved.Missing)
     return @($rows.ToArray())
 }
 
@@ -830,25 +1189,38 @@ function Invoke-VolatileFetch {
     # fails carries Error, and Get-VolatileInstances retries just
     # that section serially via CIM in the same cycle.
     if ($script:SharedState.ForceSerial) {
-        # Watchdog recovery: stay serial for 5 minutes, then try
-        # the fast path again. If it freezes again the watchdog
-        # re-arms ForceSerial the same way.
+        # Watchdog recovery: stay serial for 60 seconds, then try
+        # the fast path again. v1.7.0 kept this at 5 minutes with
+        # no warning or detail, so a startup watchdog firing (slow
+        # first warmup) silently pinned collection at ~1.1s CIM
+        # for the whole observation window. If it freezes again
+        # the watchdog re-arms ForceSerial the same way.
         if (-not $script:ForceSerialSeenUtc) {
             $script:ForceSerialSeenUtc = [DateTime]::UtcNow
         }
-        if (([DateTime]::UtcNow -
-                $script:ForceSerialSeenUtc).TotalSeconds -lt 300) {
+        $forceSerialElapsed = ([DateTime]::UtcNow -
+            $script:ForceSerialSeenUtc).TotalSeconds
+        if ($forceSerialElapsed -lt 60) {
             $script:SharedState.PoolState = "disabled-force-serial"
             $script:FastPathMap = [ordered]@{
                 cpu = "cim"; memory = "cim"; network = "cim"; disk = "cim"
             }
             $script:LastCollectionMode = "serial"
+            $remainSec = [int][Math]::Ceiling(60 - $forceSerialElapsed)
+            foreach ($section in @("cpu", "memory", "network", "disk")) {
+                Set-FastDetail -Key $section -Status "force-serial" `
+                    -Category $null -Method $null `
+                    -Reason ("ウォッチドッグ直列強制中（高速経路の再試行まで約{0}秒）" -f $remainSec) `
+                    -Matched 0 -Missing @()
+            }
+            Add-AgentWarning (("収集停止の検知により直列CIM取得中です" +
+                "（高速経路の再試行まで約{0}秒）。") -f $remainSec)
             return $null
         }
         $script:SharedState.ForceSerial = $false
         $script:ForceSerialSeenUtc = $null
         try {
-            Write-Host ("[watchdog] 直列取得から5分経過したため" +
+            Write-Host ("[watchdog] 直列取得から60秒経過したため" +
                 "高速経路を再試行します。") -ForegroundColor Yellow
         } catch { }
     } else {
@@ -892,12 +1264,18 @@ function Invoke-VolatileFetch {
                 $state = $script:FastSections[$section]
                 $state.FailStreak = [int]$state.FailStreak + 1
                 # Drop resident counters so the next cycle
-                # re-enumerates instances from scratch.
+                # re-enumerates instances from scratch. If the
+                # section never resolved, keep the unresolved
+                # detail (with the resolution reason) instead of
+                # overwriting it with the generic throw text.
                 Clear-FastSectionCounters -State $state
-                if ($state.FailStreak -eq 10) {
-                    Add-AgentWarning (("高速経路（{0}）が連続して" +
-                        "失敗しています。直列CIM取得で代替中です: {1}") -f
-                        $section, $message)
+                if ($state.Resolved) {
+                    Set-FastDetail -Key $section -Status "error" `
+                        -Category $state.Resolved.CategoryName `
+                        -Method $state.Resolved.Method `
+                        -Reason $message `
+                        -Matched $state.Resolved.Matched `
+                        -Missing @($state.Resolved.Missing)
                 }
             }
             if ($section -eq "disk") {
@@ -938,6 +1316,31 @@ function Invoke-VolatileFetch {
         if ($script:FastSections.ContainsKey("system")) {
             Clear-FastSectionCounters -State $script:FastSections["system"]
         }
+    }
+    # One combined warning naming every section stuck on CIM and
+    # why (from the second consecutive failure, to avoid flicker
+    # on a single transient error). v1.7.0 warned once at streak
+    # 10 in a single snapshot, which was effectively invisible.
+    $stuckParts = New-Object System.Collections.ArrayList
+    foreach ($section in @("cpu", "memory", "network", "disk")) {
+        if ($script:FastPathMap[$section] -eq "cim" -and
+            $script:FastSections.ContainsKey($section) -and
+            [int]$script:FastSections[$section].FailStreak -ge 2) {
+            $reason = $null
+            if ($script:FastPathDetail.Contains($section)) {
+                $reason = $script:FastPathDetail[$section].reason
+            }
+            if (-not $reason) { $reason = "理由不明" }
+            # Full tried-list stays in fastPathDetail; the
+            # warning keeps only the headline reason.
+            $shortReason = ($reason -split " 試行:")[0]
+            [void]$stuckParts.Add(("{0}: {1}" -f $section, $shortReason))
+        }
+    }
+    if ($stuckParts.Count -gt 0) {
+        Add-AgentWarning (("高速取得を使えません（{0}）。" +
+            "直列CIM取得で代替中です。") -f
+            (@($stuckParts.ToArray()) -join "、"))
     }
     if ($fastCount -eq 4) {
         $script:LastCollectionMode = "fast"
@@ -2089,7 +2492,13 @@ function Produce-DiskSmart {
     param([int[]]$DiskNumbers)
         $map = @{}
         $smartctl = Find-Smartctl
-        if (-not $smartctl) { return @{ Map = $map } }
+        if (-not $smartctl) {
+            try {
+                $script:RefreshState.SmartDiagnostics =
+                    "smartctlが見つかりません"
+            } catch { }
+            return @{ Map = $map }
+        }
         foreach ($number in $DiskNumbers) {
             # Per-disk failure backoff: a USB enclosure that cannot
             # answer SMART (or hangs until the timeout) is retried at
@@ -2104,44 +2513,88 @@ function Produce-DiskSmart {
                 if ($state.LastGood) { $map[[string]$number] = $state.LastGood }
                 continue
             }
-            # Device-type probing (v1.7.0): USB HDD enclosures often
-            # need an explicit bridge type before SMART answers,
-            # even though CrystalDiskInfo reads them fine (SAT).
-            # Try the remembered type first, then default, sat,
-            # usbjmicron, usbsunplus, usbcypress. Each attempt keeps
-            # the 3s timeout and a per-disk budget caps the whole
-            # probe, so a dead enclosure cannot stretch this
-            # producer; failures still back off for 10 minutes.
-            $deviceTypes = New-Object System.Collections.ArrayList
-            if ($state -and $state.DeviceType) {
-                [void]$deviceTypes.Add([string]$state.DeviceType)
+            # Device probing (v1.7.0 types, v1.7.1 path forms):
+            # USB HDD enclosures often need an explicit bridge type
+            # (sat etc.) before SMART answers, even though
+            # CrystalDiskInfo reads them fine. v1.7.0 only tried
+            # /dev/pdN; on Windows the /dev/sdX form (pd0=sda,
+            # pd1=sdb, ...) reaches some bridges that pdN does not,
+            # so both forms are probed. Remembered type+path first.
+            # Each attempt keeps a hard timeout and a per-disk
+            # budget caps the whole probe; failures back off 10min
+            # and the last error per attempt is kept in
+            # SmartDiagnostics / console instead of vanishing.
+            $pdPath = "/dev/pd{0}" -f $number
+            $sdPath = $null
+            if ($number -ge 0 -and $number -lt 26) {
+                $sdPath = "/dev/sd" + [char](97 + $number)
             }
-            foreach ($candidate in @("", "sat", "usbjmicron",
-                    "usbsunplus", "usbcypress")) {
-                if (-not $deviceTypes.Contains($candidate)) {
-                    [void]$deviceTypes.Add($candidate)
+            $attempts = New-Object System.Collections.ArrayList
+            if ($state -and $state.DeviceType -ne $null -and
+                $state.DevicePath) {
+                [void]$attempts.Add(@{
+                    Type = [string]$state.DeviceType
+                    Path = [string]$state.DevicePath })
+            }
+            foreach ($combo in @(
+                    @("", $pdPath), @("sat", $pdPath),
+                    @("sat", $sdPath), @("usbjmicron", $pdPath),
+                    @("usbjmicron", $sdPath), @("usbsunplus", $pdPath),
+                    @("usbcypress", $pdPath), @("", $sdPath))) {
+                if (-not $combo[1]) { continue }
+                $seen = $false
+                foreach ($existing in @($attempts.ToArray())) {
+                    if ($existing.Type -eq $combo[0] -and
+                        $existing.Path -eq $combo[1]) { $seen = $true }
+                }
+                if (-not $seen) {
+                    [void]$attempts.Add(@{
+                        Type = $combo[0]; Path = $combo[1] })
                 }
             }
             $gotAttributes = $false
             $usedDeviceType = $null
-            if ($state) { $usedDeviceType = $state.DeviceType }
+            $usedDevicePath = $null
+            if ($state) {
+                $usedDeviceType = $state.DeviceType
+                $usedDevicePath = $state.DevicePath
+            }
+            $attemptErrors = New-Object System.Collections.ArrayList
             $probeWatch = [System.Diagnostics.Stopwatch]::StartNew()
-            foreach ($deviceType in $deviceTypes) {
+            foreach ($attempt in $attempts) {
                 if ($gotAttributes) { break }
-                # Do not start another attempt once 6s of probing
-                # has elapsed; worst case per disk is ~9s
-                # (6s elapsed + one 3s attempt).
-                if ($probeWatch.ElapsedMilliseconds -gt 6000) { break }
+                # Do not start another attempt once 9s of probing
+                # has elapsed; worst case per disk is ~11.5s
+                # (9s elapsed + one 2.5s attempt), in a refresh
+                # worker only.
+                if ($probeWatch.ElapsedMilliseconds -gt 9000) {
+                    [void]$attemptErrors.Add("試行予算(9秒)超過で打ち切り")
+                    break
+                }
+                $label = "{0} {1}" -f $(if ($attempt.Type) {
+                    "-d " + $attempt.Type } else { "(既定)" }),
+                    $attempt.Path
                 try {
                     $arguments = "-A -j "
-                    if ($deviceType) {
-                        $arguments += "-d $deviceType "
+                    if ($attempt.Type) {
+                        $arguments += "-d $($attempt.Type) "
                     }
-                    $arguments += "/dev/pd{0}" -f $number
+                    $arguments += $attempt.Path
                     $capture = Invoke-ProcessCapture -FilePath $smartctl `
-                        -Arguments $arguments -TimeoutMs 3000
-                    if (-not $capture -or
-                        [string]::IsNullOrWhiteSpace($capture.StdOut)) {
+                        -Arguments $arguments -TimeoutMs 2500
+                    if (-not $capture) {
+                        [void]$attemptErrors.Add("$label`: タイムアウト/起動失敗")
+                        continue
+                    }
+                    if ([string]::IsNullOrWhiteSpace($capture.StdOut)) {
+                        $errText = ""
+                        if ($capture.StdErr) {
+                            $errText = (@($capture.StdErr -split "`r?`n") |
+                                Where-Object { $_ -and $_.Trim() } |
+                                Select-Object -First 1)
+                        }
+                        [void]$attemptErrors.Add(
+                            "$label`: 出力なし(exit $($capture.ExitCode)) $errText")
                         continue
                     }
                     # smartctl exit code is a bitmask; nonzero can
@@ -2182,23 +2635,61 @@ function Produce-DiskSmart {
                             })
                         }
                     }
-                    if ($attributes.Count -gt 0) {
+                    $smartTemp = $null
+                    if ($parsed.temperature -and
+                        $null -ne $parsed.temperature.current) {
+                        $smartTemp = ConvertTo-DoubleOrNull `
+                            $parsed.temperature.current
+                    }
+                    $smartHours = $null
+                    if ($parsed.power_on_time -and
+                        $null -ne $parsed.power_on_time.hours) {
+                        $smartHours = ConvertTo-LongOrNull `
+                            $parsed.power_on_time.hours
+                    }
+                    if ($attributes.Count -gt 0 -or
+                        $null -ne $smartTemp) {
                         $entry = [ordered]@{
-                            source     = "smartctl"
-                            attributes = @($attributes.ToArray())
+                            source       = "smartctl"
+                            deviceType   = $(if ($attempt.Type) {
+                                $attempt.Type } else { $null })
+                            devicePath   = $attempt.Path
+                            temperatureC = $smartTemp
+                            powerOnHours = $smartHours
+                            attributes   = @($attributes.ToArray())
                         }
                         $map[[string]$number] = $entry
-                        $usedDeviceType = $deviceType
+                        $usedDeviceType = $attempt.Type
+                        $usedDevicePath = $attempt.Path
                         $script:SmartDiskState[[int]$number] = @{
                             NextTryUtc = [DateTime]::MinValue
                             Failures   = 0
                             LastGood   = $entry
-                            DeviceType = $deviceType
+                            DeviceType = $attempt.Type
+                            DevicePath = $attempt.Path
+                            LastError  = $null
                         }
                         $gotAttributes = $true
+                    } else {
+                        $messages = @()
+                        if ($parsed.smartctl -and
+                            $parsed.smartctl.messages) {
+                            foreach ($m in @($parsed.smartctl.messages)) {
+                                if ($m.string) { $messages += [string]$m.string }
+                            }
+                        }
+                        $detail = (@($messages) -join "; ")
+                        if (-not $detail -and $capture.StdErr) {
+                            $detail = (@($capture.StdErr -split "`r?`n") |
+                                Where-Object { $_ -and $_.Trim() } |
+                                Select-Object -First 1)
+                        }
+                        [void]$attemptErrors.Add(
+                            "$label`: 属性なし(exit $($capture.ExitCode)) $detail")
                     }
                 } catch {
-                    # Optional integration: try the next type.
+                    [void]$attemptErrors.Add(
+                        "$label`: $($_.Exception.Message)")
                     continue
                 }
             }
@@ -2209,15 +2700,41 @@ function Produce-DiskSmart {
                     $failures = [int]$state.Failures + 1
                     $lastGood = $state.LastGood
                 }
+                $errorSummary = (@($attemptErrors.ToArray()) -join " / ")
                 $script:SmartDiskState[[int]$number] = @{
                     NextTryUtc = [DateTime]::UtcNow.AddMinutes(10)
                     Failures   = $failures
                     LastGood   = $lastGood
                     DeviceType = $usedDeviceType
+                    DevicePath = $usedDevicePath
+                    LastError  = $errorSummary
                 }
+                try {
+                    Write-Host ("[smartctl] ディスク{0}のSMARTを取得" +
+                        "できませんでした: {1}") -f $number,
+                        $errorSummary -ForegroundColor Yellow
+                } catch { }
                 if ($lastGood) { $map[[string]$number] = $lastGood }
             }
         }
+        # Publish a one-line diagnostic summary for /api/health.
+        try {
+            $diagParts = New-Object System.Collections.ArrayList
+            foreach ($key in @($script:SmartDiskState.Keys | Sort-Object)) {
+                $st = $script:SmartDiskState[$key]
+                if ($st.LastError) {
+                    [void]$diagParts.Add(
+                        "disk$key`: $($st.LastError)")
+                } elseif ($st.DevicePath) {
+                    [void]$diagParts.Add(("disk{0}: ok({1} {2})" -f
+                        $key, $(if ($st.DeviceType) {
+                            "-d " + $st.DeviceType } else { "既定" }),
+                        $st.DevicePath))
+                }
+            }
+            $script:RefreshState.SmartDiagnostics =
+                (@($diagParts.ToArray()) -join "; ")
+        } catch { }
         return @{ Map = $map }
     
 }
@@ -2773,8 +3290,281 @@ function Get-DiskSmart {
     return Get-CachedValue -Key "disk-smart" -Seconds 60 -Async -ProducerName "Produce-DiskSmart" -ProducerArgs @{ DiskNumbers = @($DiskNumbers) }
 }
 
+
+function Get-StorageCapacityHintGB {
+    # Nominal capacity hint (GB) from an internal drive model
+    # name, e.g. ST2000DM001 -> 2000, TOSHIBA DT01ACA100 -> 1000,
+    # WD10EZEX -> 1000. Returns $null when no confident pattern.
+    param([string]$Model)
+    if ([string]::IsNullOrEmpty($Model)) { return $null }
+    $upper = $Model.ToUpperInvariant()
+    if ($upper -match "(\d+(?:\.\d+)?)\s*TB") {
+        return [double]$Matches[1] * 1000.0
+    }
+    if ($upper -match "(\d{3,4})\s*GB") {
+        return [double]$Matches[1]
+    }
+    if ($upper -match "^ST(\d{4})") { return [double]$Matches[1] }
+    if ($upper -match "DT\d{2}AC[AE](\d{3})") {
+        return [double]$Matches[1] * 10.0
+    }
+    if ($upper -match "^WD(\d{2})") {
+        return [double]$Matches[1] * 100.0
+    }
+    if ($upper -match "HDS\d{4}(\d{3})") {
+        return [double]$Matches[1] * 10.0
+    }
+    return $null
+}
+
+function Apply-LhmDiskTemperatures {
+    # Fill temperatureC from LibreHardwareMonitor storage sensors
+    # for disks that have none (typically USB HDD enclosures:
+    # Windows reliability counters need admin and smartctl may
+    # not pass the bridge, but LHM reads the internal drive, e.g.
+    # ST2000DM001 / TOSHIBA DT01ACA100, while the disk card model
+    # is the enclosure name I-O DATA HDCL-UT / BUFFALO HD-LXU3).
+    # Assignment is deliberately conservative, in phases, and
+    # only ever unique matches are applied:
+    #   1. model-name containment (internal model == card model)
+    #   2. sensor Total Space vs disk size (within 10%)
+    #   3. sensor Used Space % vs disk usedPercent (within 1pt)
+    #   4. capacity hint parsed from the sensor model name
+    #      (within 12% of disk size)
+    #   5. elimination: one sensor and one disk left, or equal
+    #      counts with capacity hints ordering exactly like the
+    #      remaining disk sizes
+    # Anything ambiguous is left unassigned.
+    param($Disks, $Sensors)
+    if (-not $Sensors -or -not $Sensors.items) { return }
+    $groups = @{}
+    foreach ($item in @($Sensors.items)) {
+        $hardware = [string]$item.hardware
+        if ([string]::IsNullOrEmpty($hardware)) { continue }
+        if (-not $groups.ContainsKey($hardware)) {
+            $groups[$hardware] = @{
+                Hardware = $hardware
+                TempC    = $null
+                UsedPct  = $null
+                TotalGB  = $null
+            }
+        }
+        $group = $groups[$hardware]
+        if ($item.type -eq "Temperature" -and
+            $item.name -match "Temperature|温度" -and
+            $null -ne $item.value) {
+            $v = [double]$item.value
+            if ($v -gt 0 -and $v -lt 90) { $group.TempC = $v }
+        }
+        if ($item.name -match "Used Space|使用率|使用領域" -and
+            $null -ne $item.value -and $item.unit -eq "%") {
+            $group.UsedPct = [double]$item.value
+        }
+        if ($item.name -match "Total Space|総容量" -and
+            $null -ne $item.value) {
+            $group.TotalGB = [double]$item.value
+        }
+    }
+    $candidates = New-Object System.Collections.ArrayList
+    foreach ($group in @($groups.Values)) {
+        if ($null -eq $group.TempC) { continue }
+        if ($group.Hardware -match
+            "CPU|Intel|AMD|NVIDIA|GeForce|Radeon|GPU|Motherboard|マザーボード") {
+            continue
+        }
+        [void]$candidates.Add($group)
+    }
+    if ($candidates.Count -eq 0) { return }
+    $remainingDisks = New-Object System.Collections.ArrayList
+    foreach ($disk in @($Disks)) {
+        if ($null -eq $disk.temperatureC) {
+            [void]$remainingDisks.Add($disk)
+        }
+    }
+    # Phase 1 runs against all disks (a matched SSD sensor must
+    # not be elimination-assigned to a USB HDD later), but only
+    # fills disks still missing a temperature.
+    $usedSensors = @{}
+    foreach ($disk in @($Disks)) {
+        $diskKey = Get-NormalizedName ([string]$disk.model)
+        if (-not $diskKey) { continue }
+        foreach ($group in @($candidates.ToArray())) {
+            if ($usedSensors.ContainsKey($group.Hardware)) { continue }
+            $sensorKey = Get-NormalizedName $group.Hardware
+            if ($sensorKey -and
+                ($diskKey.Contains($sensorKey) -or
+                 $sensorKey.Contains($diskKey))) {
+                $usedSensors[$group.Hardware] = $true
+                if ($null -eq $disk.temperatureC) {
+                    $disk.temperatureC = [Math]::Round($group.TempC, 0)
+                    $disk.temperatureSource = "LibreHardwareMonitor"
+                }
+                break
+            }
+        }
+    }
+    $remainingSensors = New-Object System.Collections.ArrayList
+    foreach ($group in @($candidates.ToArray())) {
+        if (-not $usedSensors.ContainsKey($group.Hardware)) {
+            [void]$remainingSensors.Add($group)
+        }
+    }
+    $stillDisks = New-Object System.Collections.ArrayList
+    foreach ($disk in @($remainingDisks.ToArray())) {
+        if ($null -eq $disk.temperatureC) {
+            [void]$stillDisks.Add($disk)
+        }
+    }
+    $remainingDisks = $stillDisks
+    # Phases 2-4: unique numeric matches.
+    foreach ($phase in @("total", "used", "hint")) {
+        $assignedSensors = @{}
+        $assignedDisks = @{}
+        foreach ($group in @($remainingSensors.ToArray())) {
+            $matches = New-Object System.Collections.ArrayList
+            foreach ($disk in @($remainingDisks.ToArray())) {
+                $sizeGB = $null
+                if ($disk.sizeBytes) {
+                    $sizeGB = [double]$disk.sizeBytes / 1e9
+                }
+                $hit = $false
+                if ($phase -eq "total" -and $group.TotalGB -and $sizeGB) {
+                    $ratio = $group.TotalGB / $sizeGB
+                    if ($ratio -ge 0.9 -and $ratio -le 1.1) {
+                        $hit = $true
+                    }
+                }
+                if ($phase -eq "used" -and
+                    $null -ne $group.UsedPct -and
+                    $null -ne $disk.usedPercent) {
+                    if ([Math]::Abs($group.UsedPct -
+                            [double]$disk.usedPercent) -le 1.0) {
+                        $hit = $true
+                    }
+                }
+                if ($phase -eq "hint" -and $sizeGB) {
+                    $hint = Get-StorageCapacityHintGB $group.Hardware
+                    if ($hint) {
+                        $ratio = $hint / $sizeGB
+                        if ($ratio -ge 0.88 -and $ratio -le 1.12) {
+                            $hit = $true
+                        }
+                    }
+                }
+                if ($hit) { [void]$matches.Add($disk) }
+            }
+            if ($matches.Count -eq 1) {
+                $disk = $matches[0]
+                # The disk must also match only this sensor.
+                $rivals = 0
+                foreach ($other in @($remainingSensors.ToArray())) {
+                    if ($other.Hardware -eq $group.Hardware) { continue }
+                    $sizeGB = [double]$disk.sizeBytes / 1e9
+                    if ($phase -eq "total" -and $other.TotalGB -and
+                        ($other.TotalGB / $sizeGB) -ge 0.9 -and
+                        ($other.TotalGB / $sizeGB) -le 1.1) {
+                        $rivals++
+                    }
+                    if ($phase -eq "used" -and
+                        $null -ne $other.UsedPct -and
+                        $null -ne $disk.usedPercent -and
+                        [Math]::Abs($other.UsedPct -
+                            [double]$disk.usedPercent) -le 1.0) {
+                        $rivals++
+                    }
+                    if ($phase -eq "hint" -and $disk.sizeBytes) {
+                        $hint = Get-StorageCapacityHintGB $other.Hardware
+                        if ($hint -and
+                            ($hint / $sizeGB) -ge 0.88 -and
+                            ($hint / $sizeGB) -le 1.12) {
+                            $rivals++
+                        }
+                    }
+                }
+                if ($rivals -eq 0) {
+                    $disk.temperatureC = [Math]::Round($group.TempC, 0)
+                    $disk.temperatureSource = "LibreHardwareMonitor"
+                    $assignedSensors[$group.Hardware] = $true
+                    $assignedDisks[[string]$disk.diskNumber] = $true
+                }
+            }
+        }
+        if ($assignedSensors.Count -gt 0) {
+            $nextSensors = New-Object System.Collections.ArrayList
+            foreach ($group in @($remainingSensors.ToArray())) {
+                if (-not $assignedSensors.ContainsKey($group.Hardware)) {
+                    [void]$nextSensors.Add($group)
+                }
+            }
+            $remainingSensors = $nextSensors
+            $nextDisks = New-Object System.Collections.ArrayList
+            foreach ($disk in @($remainingDisks.ToArray())) {
+                if (-not $assignedDisks.ContainsKey(
+                        [string]$disk.diskNumber)) {
+                    [void]$nextDisks.Add($disk)
+                }
+            }
+            $remainingDisks = $nextDisks
+        }
+    }
+    # Phase 5: elimination.
+    if ($remainingSensors.Count -eq 1 -and
+        $remainingDisks.Count -eq 1) {
+        $disk = $remainingDisks[0]
+        $disk.temperatureC =
+            [Math]::Round($remainingSensors[0].TempC, 0)
+        $disk.temperatureSource = "LibreHardwareMonitor"
+        return
+    }
+    if ($remainingSensors.Count -gt 1 -and
+        $remainingSensors.Count -eq $remainingDisks.Count) {
+        $sensorHints = @($remainingSensors.ToArray() |
+            ForEach-Object {
+                @{ Group = $_
+                   Hint = Get-StorageCapacityHintGB $_.Hardware } })
+        $allHinted = $true
+        foreach ($entry in $sensorHints) {
+            if (-not $entry.Hint) { $allHinted = $false }
+        }
+        $diskSizes = @($remainingDisks.ToArray() | ForEach-Object {
+            @{ Disk = $_
+               SizeGB = $(if ($_.sizeBytes) {
+                   [double]$_.sizeBytes / 1e9 } else { $null }) } })
+        foreach ($entry in $diskSizes) {
+            if (-not $entry.SizeGB) { $allHinted = $false }
+        }
+        if ($allHinted) {
+            $sortedSensors = @($sensorHints |
+                Sort-Object { $_.Hint })
+            $sortedDisks = @($diskSizes |
+                Sort-Object { $_.SizeGB })
+            $rankOk = $true
+            for ($i = 0; $i -lt $sortedSensors.Count; $i++) {
+                $ratio = $sortedSensors[$i].Hint /
+                    $sortedDisks[$i].SizeGB
+                if ($ratio -lt 0.8 -or $ratio -gt 1.25) {
+                    $rankOk = $false
+                }
+                if ($i -gt 0 -and
+                    $sortedSensors[$i].Hint -eq
+                        $sortedSensors[$i - 1].Hint) {
+                    $rankOk = $false
+                }
+            }
+            if ($rankOk) {
+                for ($i = 0; $i -lt $sortedSensors.Count; $i++) {
+                    $disk = $sortedDisks[$i].Disk
+                    $disk.temperatureC = [Math]::Round(
+                        $sortedSensors[$i].Group.TempC, 0)
+                    $disk.temperatureSource = "LibreHardwareMonitor"
+                }
+            }
+        }
+    }
+}
+
 function Get-DiskMetrics {
-    param($Prefetched)
+    param($Prefetched, $Sensors)
     $static = Get-DiskStatic
     $reliability = Get-DiskReliability
     $reliabilityMap = @{}
@@ -3031,9 +3821,10 @@ function Get-DiskMetrics {
             busType           = $disk.BusType
             health            = $disk.Health
             operationalStatus = $disk.OperationalStatus
-            temperatureC      = $(if ($reliabilityInfo) { $reliabilityInfo.TemperatureC } else { $null })
+            temperatureC      = $(if ($reliabilityInfo -and $null -ne $reliabilityInfo.TemperatureC) { $reliabilityInfo.TemperatureC } elseif ($smartMap.ContainsKey([string]$number) -and $null -ne $smartMap[[string]$number].temperatureC) { [Math]::Round([double]$smartMap[[string]$number].temperatureC, 0) } else { $null })
+            temperatureSource = $(if ($reliabilityInfo -and $null -ne $reliabilityInfo.TemperatureC) { "StorageReliabilityCounter" } elseif ($smartMap.ContainsKey([string]$number) -and $null -ne $smartMap[[string]$number].temperatureC) { "smartctl" } else { $null })
             wearPercent       = $(if ($reliabilityInfo) { $reliabilityInfo.WearPercent } else { $null })
-            powerOnHours      = $(if ($reliabilityInfo) { $reliabilityInfo.PowerOnHours } else { $null })
+            powerOnHours      = $(if ($reliabilityInfo -and $null -ne $reliabilityInfo.PowerOnHours) { $reliabilityInfo.PowerOnHours } elseif ($smartMap.ContainsKey([string]$number)) { $smartMap[[string]$number].powerOnHours } else { $null })
             readErrors        = $(if ($reliabilityInfo) { $reliabilityInfo.ReadErrors } else { $null })
             writeErrors       = $(if ($reliabilityInfo) { $reliabilityInfo.WriteErrors } else { $null })
             firmware          = $disk.Firmware
@@ -3052,27 +3843,46 @@ function Get-DiskMetrics {
             smart             = $(if ($smartMap.ContainsKey([string]$number)) { $smartMap[[string]$number] } else { $null })
         })
     }
+    # LibreHardwareMonitor storage temperatures fill the gaps
+    # (USB HDD enclosures) before deciding what to warn about.
+    try {
+        Apply-LhmDiskTemperatures -Disks @($disks.ToArray()) `
+            -Sensors $Sensors
+    } catch {
+        Add-AgentWarning ("センサー温度の割り当て: {0}" -f
+            $_.Exception.Message)
+    }
     if ($reliability -and $reliability.FailureCount -gt 0) {
-        $uncovered = New-Object System.Collections.ArrayList
+        $noTemp = New-Object System.Collections.ArrayList
+        $tempOnly = New-Object System.Collections.ArrayList
         foreach ($built in $disks) {
-            $hasReliability = ($null -ne $built.temperatureC -or
-                $null -ne $built.wearPercent -or
+            if ($built.smart -and
+                @($built.smart.attributes).Count -gt 0) { continue }
+            $hasWear = ($null -ne $built.wearPercent -or
                 $null -ne $built.powerOnHours)
-            if (-not $hasReliability -and -not $built.smart) {
-                $label = $null
-                if (@($built.letters).Count -gt 0) {
-                    $label = (@($built.letters) -join "/") + ":"
-                } else {
-                    $label = "ディスク" + $built.diskNumber
-                }
-                [void]$uncovered.Add($label)
+            if ($hasWear) { continue }
+            $label = $null
+            if (@($built.letters).Count -gt 0) {
+                $label = (@($built.letters) -join "/") + ":"
+            } else {
+                $label = "ディスク" + $built.diskNumber
+            }
+            if ($null -ne $built.temperatureC) {
+                [void]$tempOnly.Add($label)
+            } else {
+                [void]$noTemp.Add($label)
             }
         }
-        if ($uncovered.Count -gt 0) {
+        if ($noTemp.Count -gt 0) {
             Add-AgentWarning (("温度・消耗度を取得できないディスクがあります（{0}）。" +
                 "StorageReliabilityCounterは管理者権限が必要な場合があり、" +
                 "smartctlでも取得できませんでした。") -f
-                (@($uncovered.ToArray()) -join "、"))
+                (@($noTemp.ToArray()) -join "、"))
+        }
+        if ($tempOnly.Count -gt 0) {
+            Add-AgentWarning (("消耗度を取得できないディスクがあります（{0}）。" +
+                "温度は取得できています。") -f
+                (@($tempOnly.ToArray()) -join "、"))
         }
     }
     return @($disks.ToArray())
@@ -3203,7 +4013,9 @@ function Get-MetricsJson {
     $network = Get-NetworkMetrics -Prefetched $prefetched
     $breakdown.networkMs = [long]$sectionWatch.ElapsedMilliseconds +
         [long]$jobMs["network"]; $sectionWatch.Restart()
-    $disks = @(Get-DiskMetrics -Prefetched $prefetched)
+    $sensors = Get-SensorMetrics
+    $breakdown.sensorsMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
+    $disks = @(Get-DiskMetrics -Prefetched $prefetched -Sensors $sensors)
     $breakdown.diskMs = [long]$sectionWatch.ElapsedMilliseconds +
         [long]$jobMs["diskFormatted"] + [long]$jobMs["diskRaw"]
     $sectionWatch.Restart()
@@ -3222,8 +4034,6 @@ function Get-MetricsJson {
     $battery = Get-BatteryMetrics
     $systemDetails = Get-SystemDetails
     $breakdown.systemMs += [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
-    $sensors = Get-SensorMetrics
-    $breakdown.sensorsMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $displays = @()
     if ($systemInfo -and $systemInfo.Displays) {
         $displays = @($systemInfo.Displays)
@@ -3323,6 +4133,7 @@ function Get-MetricsJson {
             collectionBreakdown = $breakdown
             collectionMode = $collectionMode
             fastPath     = $script:FastPathMap
+            fastPathDetail = $script:FastPathDetail
             asyncRefreshMs = $script:RefreshState.LastDurationMs
             asyncRefreshKey = $script:RefreshState.LastKey
             asyncPendingCount = $script:RefreshState.Pending.Count
@@ -4089,6 +4900,8 @@ try {
                         lastCollectionUtc = $(if ($script:SharedState.LastCollectionUtc) { ([DateTime]$script:SharedState.LastCollectionUtc).ToString("o") } else { $null })
                         collectionMode = $script:SharedState.CollectionMode
                         fastPath = $script:SharedState.FastPath
+                        fastPathDetail = $script:SharedState.FastPathDetail
+                        smartDiagnostics = $script:RefreshState.SmartDiagnostics
                         poolState = $script:SharedState.PoolState
                         forceSerial = [bool]$script:SharedState.ForceSerial
                         watchdogRestarts = [int]$script:SharedState.WatchdogRestarts

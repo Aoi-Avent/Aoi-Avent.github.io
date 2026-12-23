@@ -1524,7 +1524,11 @@ function zukanCard(data) {
         " / " + fmtNum(cpu.handles) : null],
     ["エージェント", agent.version ? "v" + agent.version + " ・ ポート " + (agent.port ?? "?") +
       (agent.collectionMs != null ? " ・ 収集 " + Math.round(agent.collectionMs) + "ms" : "") +
-      (agent.snapshotAgeMs != null ? " ・ 鮮度 " + Math.round(agent.snapshotAgeMs) + "ms" : "") : null],
+      (agent.snapshotAgeMs != null ? " ・ 鮮度 " + Math.round(agent.snapshotAgeMs) + "ms" : "") +
+      (agent.collectionMode ? " ・ 方式 " + agent.collectionMode : "") : null],
+    ["取得経路", agent.fastPath
+      ? (typeof agent.fastPath === "string" ? agent.fastPath
+        : Object.entries(agent.fastPath).map(([k, v]) => k + "=" + v).join(" ・ ")) || null : null],
     ["収集の内訳", agent.collectionBreakdown
       ? Object.entries(agent.collectionBreakdown).filter(([, v]) => v != null)
           .map(([k, v]) => k.replace(/Ms$/, "") + " " + Math.round(v) + "ms").join(" ・ ") || null : null],

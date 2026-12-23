@@ -13,6 +13,8 @@ v1.6.1ではフリーズ対策を強化しました。並列取得全体に締�
 
 v1.7.0からは、揮発性カウンター（CPU・メモリ・ネットワーク・ディスク）をWMI/CIMではなく **.NET PerformanceCounter の直接読み取り**（常駐オブジェクトの `NextValue()`）で取得するようになりました。CIMクエリ1件約280ms・収集全体約1.1秒だった環境でも、収集全体100ms以下・エージェントCPU使用率1%未満級を想定しています。日本語Windowsのローカライズ名にも対応し、解決できないセクションだけ従来の直列CIM取得へ自動で切り替わります。どの経路で取れているかは `agent.collectionMode`（`fast` / `mixed` / `serial`）と `agent.fastPath`（セクション別）で確認できます。また、USB HDDケース向けにsmartctlのデバイス種別（既定→`sat`→`usbjmicron`→`usbsunplus`→`usbcypress`）を順に試すようになり、成功した種別は台ごとに記憶されます。
 
+v1.7.1では、実機で高速経路が全セクション使えず直列CIM（収集約1.1秒）のままだった問題を直しました。日本語カウンター名の表記ゆれ（例：`受信バイト数/秒` と実在する `受信バイト/秒`）を正規化して照合し、名前で解決できない場合は全カテゴリを列挙してインスタンス形状（ディスクの `0 C:` 形式、CPUの `_Total`＋番号、アダプタ名など）からカテゴリを特定します。必須カウンターは最小限に絞り、欠けた詳細項目だけがnullになります。解決結果と失敗理由は `agent.fastPathDetail`・`/api/health` の `fastPathDetail`・コンソールの `[fastpath]` ログに出て、使えないセクションがある場合は理由つきの警告が1件入ります（沈黙で直列に落ち続けることはありません）。ウォッチドッグによる直列強制も5分から60秒に短縮し、強制中であることが警告と詳細に出ます。あわせて、smartctlはデバイス種別に加えて `/dev/pdN` と `/dev/sdX` の両形式を試し、失敗理由をコンソールと `/api/health` の `smartDiagnostics` に出します。USB HDDの温度は、smartctlで取れなくてもLibreHardwareMonitorのストレージ温度センサー（内蔵ドライブのモデル名で表示されるもの）を容量・使用率・モデル名から一意に割り当てられる場合に限り、`disks[].temperatureC` へ反映します（出所は `disks[].temperatureSource`）。
+
 ## 導入手順
 
 1. このフォルダ（`monitor-agent`）一式をPCの好きな場所に置きます（例：`ドキュメント\monitor-agent`）。日本語や空白を含むパスでも大丈夫です。
@@ -76,15 +78,15 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 
 ### 任意連携（入れると増える項目）
 
-どちらも必須ではなく、無い場合は該当項目がnullになるだけで警告も出ません。
+どちらも必須ではなく、無い場合は該当項目がnullになるだけで警告も出ません（ただし高速経路が使えない場合と、温度・消耗度のどちらも取れないディスクがある場合は理由つき警告が出ます）。
 
-- **smartmontools（SMART生属性）**：[smartmontools](https://www.smartmontools.org/) を導入し、`smartctl.exe` がPATHにあるか `C:\Program Files\smartmontools\bin` にあれば、60秒ごとに各ディスクのSMART属性テーブル（ATA）／NVMeヘルス情報（温度・消耗率・電源投入時間・メディアエラー等）を `disks[].smart` に返します。1回の試行のタイムアウトは3秒で、USB HDDケース向けにデバイス種別（既定→`sat`→`usbjmicron`→`usbsunplus`→`usbcypress`、成功した種別を台ごとに記憶）を順に試します（1台あたりの試行全体にも上限があります）。取得に失敗した台（SMARTに応答しないUSBケース等）は10分間再試行を抑制し、前回取得できた属性を表示し続けます。管理者権限が無いと取得できない場合があります。
+- **smartmontools（SMART生属性）**：[smartmontools](https://www.smartmontools.org/) を導入し、`smartctl.exe` がPATHにあるか `C:\Program Files\smartmontools\bin` にあれば、60秒ごとに各ディスクのSMART属性テーブル（ATA）／NVMeヘルス情報（温度・消耗率・電源投入時間・メディアエラー等）を `disks[].smart` に返します。1回の試行のタイムアウトは3秒で、USB HDDケース向けにデバイス種別（既定→`sat`→`usbjmicron`→`usbsunplus`→`usbcypress`、成功した種別とデバイス形式（`/dev/pdN` / `/dev/sdX`）を台ごとに記憶）を順に試します（1台あたりの試行全体にも上限があります）。失敗した場合は試行ごとの理由がコンソールの `[smartctl]` ログと `/api/health` の `smartDiagnostics` に残ります。取得に失敗した台（SMARTに応答しないUSBケース等）は10分間再試行を抑制し、前回取得できた属性を表示し続けます。管理者権限が無いと取得できない場合があります。
 - **LibreHardwareMonitor（CPU温度・ファン・電圧など）**：[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) を起動し、Options → Remote Web Server を有効化（ポート8085）すると、`http://127.0.0.1:8085/data.json` から温度・ファン回転数・電圧・電力などのセンサーを `sensors` に平坦化して返します。エージェントは2秒キャッシュ・短いタイムアウトで読みに行きます。起動していない間は再試行を10秒間隔に落とすため負荷はほぼありません（起動してから表示まで最大10秒ほどかかる場合があります）。
 
 取得できないもの：
 
 - **CPU温度・ファン回転数・電圧**は、Windows標準APIでは取得できません（マザーボード固有のセンサー情報のため）。上記のLibreHardwareMonitor連携を有効にすると表示できます。
-- **SMARTの生属性**（代替処理済みセクタ数など）は、smartmontools連携が無い場合は返しません。ストレージの温度・摩耗などは、Windows標準の `Get-StorageReliabilityCounter` で取れる範囲だけです。これも管理者権限が必要な環境があり、その場合は温度などがnullになります。ただしsmartctlでSMART属性が取れているディスクについては警告を出しません（温度・消耗度はSMART欄で確認できます）。どちらでも取れないディスクがある場合だけ、そのドライブ名を挙げて `agent.warnings` に理由が入ります（v1.6.0〜）。
+- **SMARTの生属性**（代替処理済みセクタ数など）は、smartmontools連携が無い場合は返しません。ストレージの温度・摩耗などは、Windows標準の `Get-StorageReliabilityCounter` で取れる範囲だけです。これも管理者権限が必要な環境があり、その場合は温度などがnullになります。ただしsmartctlでSMART属性が取れているディスクについては警告を出しません（温度・消耗度はSMART欄で確認できます）。LibreHardwareMonitor連携でストレージ温度が取れているディスクは温度が表示され、警告は「消耗度を取得できない」だけに分かれます（v1.7.1〜）。どちらでも取れないディスクがある場合だけ、そのドライブ名を挙げて `agent.warnings` に理由が入ります（v1.6.0〜）。
 - GPU温度・電力はNVIDIA（`nvidia-smi` がある場合）のみです。
 
 取得に失敗した項目があっても全体は止まらず、その項目がnullになり、理由がJSONの `agent.warnings` に入ります。
@@ -93,7 +95,7 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 
 - 収集は背景スレッドで既定約0.5秒ごと（`-IntervalMs` で変更可）に行われ、`/api/metrics` は最新スナップショットを即返します。1回の収集が目標周期を超えた場合は、待たずに次の収集へ進みます。
 - 起動直後、最初のスナップショットができる前は、`/api/metrics` は **503**（`{"error":"warming_up",...}`）を返します。`/api/health` はこの間も `ok` を返し、`snapshotReady` で準備状態が分かります。
-- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）、`agent.asyncRefreshMs` / `agent.asyncRefreshKey` は裏で最後に完了した重い項目の更新にかかった時間と項目名、`agent.asyncPendingCount` は更新待ち・更新中の項目数です（v1.5.0〜）。`agent.collectionMode` は揮発性カウンターの取得経路（全セクション高速経路なら `fast`、一部だけなら `mixed`、全て直列CIMなら `serial`、v1.7.0〜）を示し、`agent.fastPath` にセクション別（cpu / memory / network / disk）の経路（`performance-counter` / `cim`）が入ります。`/api/health` にも `fastPath` が入ります。`/api/health` にも同じ非同期更新の状態が入ります。
+- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）、`agent.asyncRefreshMs` / `agent.asyncRefreshKey` は裏で最後に完了した重い項目の更新にかかった時間と項目名、`agent.asyncPendingCount` は更新待ち・更新中の項目数です（v1.5.0〜）。`agent.collectionMode` は揮発性カウンターの取得経路（全セクション高速経路なら `fast`、一部だけなら `mixed`、全て直列CIMなら `serial`、v1.7.0〜）を示し、`agent.fastPath` にセクション別（cpu / memory / network / disk）の経路（`performance-counter` / `cim`）が、`agent.fastPathDetail` にセクション別の解決カテゴリ名・解決方法（`name` / `shape`）・一致件数・失敗理由が入ります（v1.7.1〜）。`/api/health` にも `fastPath` と `fastPathDetail`（1行要約）、smartctlの試行結果 `smartDiagnostics` が入ります。`/api/health` にも同じ非同期更新の状態が入ります。
 - 背景収集でエラーが起きた場合は前回のスナップショットを返し続け、理由が `agent.warnings` の先頭に入ります。収集スレッド自体が死んだ場合は自動で再起動を試み、それでも開始できない場合は同期収集モード（応答は遅くなりますが表示は継続）に切り替わります。
 
 ## 収集間隔の変更（v1.3.0〜）
