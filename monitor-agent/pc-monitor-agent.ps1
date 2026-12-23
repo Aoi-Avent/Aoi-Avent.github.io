@@ -57,7 +57,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.8.5"
+$AgentVersion = "1.8.6"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -162,6 +162,12 @@ if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
         CollectorLastInlineUtc = $null
         CollectorLastInlineMs = $null
         CollectorLastInlineError = $null
+        # v1.8.6: fast-reader progress proof. Heartbeat alone
+        # said "alive" while no section had written for 351s
+        # on the real PC; cycle/write counters cannot lie.
+        FastReaderCycleCount = 0
+        FastSectionWriteUtc = [hashtable]::Synchronized(@{})
+        FastReaderLastWriteUtc = $null
     })
 }
 # Stale-while-revalidate refresh state, shared between the HTTP process,
@@ -245,7 +251,10 @@ foreach ($pair in @(
     @("CollectorInlinePublishes", 0),
     @("CollectorLastInlineUtc", $null),
     @("CollectorLastInlineMs", $null),
-    @("CollectorLastInlineError", $null))) {
+    @("CollectorLastInlineError", $null),
+    @("FastReaderCycleCount", 0),
+    @("FastSectionWriteUtc", [hashtable]::Synchronized(@{})),
+    @("FastReaderLastWriteUtc", $null))) {
     if (-not $script:SharedState.ContainsKey($pair[0])) {
         $script:SharedState[$pair[0]] = $pair[1]
     }
@@ -783,19 +792,35 @@ function Set-ProducerStat {
     # surfaced in /api/health so a stalled producer is
     # identifiable without guessing. Cheap: one synchronized
     # hashtable write per producer cycle.
-    param([string]$Name, [string]$ErrorMessage)
+    param([string]$Name, [string]$ErrorMessage, [switch]$AttemptOnly)
     try {
         $stats = $script:SharedState.ProducerStats
         $entry = $null
         if ($stats.ContainsKey($Name)) { $entry = $stats[$Name] }
+        if ($AttemptOnly) {
+            # v1.8.6: record the attempt/error WITHOUT counting
+            # it as a write. A CIM fetch that kept failing was
+            # invisible in health (loops=1, lastError="") while
+            # the section value aged for 351s.
+            $stats[$Name] = @{
+                LastWriteUtc   = $(if ($entry) {
+                    $entry.LastWriteUtc } else { $null })
+                Loops          = $(if ($entry -and $entry.Loops) {
+                    [long]$entry.Loops } else { 0 })
+                LastError      = $ErrorMessage
+                LastAttemptUtc = [DateTime]::UtcNow
+            }
+            return
+        }
         $loops = 1
         if ($entry -and $entry.Loops) {
             $loops = [long]$entry.Loops + 1
         }
         $stats[$Name] = @{
-            LastWriteUtc = [DateTime]::UtcNow
-            Loops        = $loops
-            LastError    = $ErrorMessage
+            LastWriteUtc   = [DateTime]::UtcNow
+            Loops          = $loops
+            LastError      = $ErrorMessage
+            LastAttemptUtc = [DateTime]::UtcNow
         }
     } catch { }
 }
@@ -2410,8 +2435,11 @@ function Invoke-FastReaderLoop {
         if ($offset -gt 0) {
             $order += @($baseOrder[0..($offset - 1)])
         }
-        # Stage in one pending section per cycle.
-        foreach ($section in $order) {
+        # Stage in one pending section per cycle, in fixed
+        # base order (v1.8.6): rotating the staging scan could
+        # leave the last sections "pending" indefinitely when
+        # earlier sections kept being re-staged after disables.
+        foreach ($section in $baseOrder) {
             if ($enabled[$section]) { continue }
             if (Get-FastDisabledEntry -Section $section) {
                 Set-FastDetail -Key $section -Status "disabled" `
@@ -2462,6 +2490,12 @@ function Invoke-FastReaderLoop {
                 Publish-VolatileRows -Section $section -Rows $rows `
                     -DurationMs ([long]$watch.ElapsedMilliseconds) `
                     -Source "performance-counter"
+                try {
+                    $script:SharedState.FastSectionWriteUtc[$section] =
+                        [DateTime]::UtcNow
+                    $script:SharedState.FastReaderLastWriteUtc =
+                        [DateTime]::UtcNow
+                } catch { }
                 Set-ProducerStat -Name ("fast:" + $section)
                 $successCycles[$section] =
                     [int]$successCycles[$section] + 1
@@ -2522,9 +2556,20 @@ function Invoke-FastReaderLoop {
         }
         Set-FastBreadcrumb -Section $null -Phase $null -Counter $null
         $script:SharedState.FastReaderHeartbeatUtc = [DateTime]::UtcNow
+        try {
+            $script:SharedState.FastReaderCycleCount =
+                [long]$script:SharedState.FastReaderCycleCount + 1
+        } catch { }
         $elapsedMs = ([DateTime]::UtcNow - $loopStart).TotalMilliseconds
         $sleepMs = $script:IntervalMs - $elapsedMs
         if ($sleepMs -lt 0) { $sleepMs = 0 }
+        # v1.8.6: hard cap, same as the collector wait. An
+        # uncapped sleep whose slices keep refreshing the
+        # heartbeat looks exactly like the real-PC symptom
+        # (heartbeatAgeMs=0, no writes for 351s).
+        if ($sleepMs -gt $script:IntervalMs) {
+            $sleepMs = $script:IntervalMs
+        }
         $slept = 0
         while ($slept -lt $sleepMs -and
                -not $script:SharedState.Stop) {
@@ -5811,6 +5856,15 @@ function Set-CimStatus {
             $LastFetchDurationMs =
                 $script:SharedState.CimStatus[$Section].LastFetchDurationMs
         }
+        # v1.8.6: a heartbeat/loop-top call passing no error
+        # must not erase the last fetch error while the streak
+        # is nonzero -- health kept reading error="" for a
+        # section that had not fetched in 351s.
+        if (-not $ErrorMessage -and $ErrorStreak -gt 0 -and
+            $script:SharedState.CimStatus.ContainsKey($Section)) {
+            $ErrorMessage =
+                $script:SharedState.CimStatus[$Section].Error
+        }
         $script:SharedState.CimStatus[$Section] = @{
             HeartbeatUtc     = [DateTime]::UtcNow
             InFlightSinceUtc = $InFlightSinceUtc
@@ -5905,6 +5959,28 @@ function Invoke-CimWorkerLoop {
         $pacedOut = (([DateTime]::UtcNow -
             $lastFetchStartUtc).TotalMilliseconds -lt
             $minFetchIntervalMs)
+        # v1.8.6 freshness guarantee: if the published value is
+        # over 5s old (or missing), fetch NOW regardless of the
+        # fast-fresh judgement and pacing. On the real PC the
+        # cpu value aged 351s while its CIM worker looped with
+        # a fresh heartbeat: every skip path must lose to age.
+        $forceFetch = $false
+        try {
+            $forceKey = $Section
+            if ($Section -eq "disk") { $forceKey = "diskFormatted" }
+            if ($script:SharedState.Volatile.ContainsKey($forceKey)) {
+                $forceEntry = $script:SharedState.Volatile[$forceKey]
+                if (-not $forceEntry.ReadUtc -or
+                    ([DateTime]::UtcNow -
+                        [DateTime]$forceEntry.ReadUtc
+                    ).TotalMilliseconds -gt 5000) {
+                    $forceFetch = $true
+                }
+            } else {
+                $forceFetch = $true
+            }
+        } catch { $forceFetch = $true }
+        if ($forceFetch) { $fastFresh = $false; $pacedOut = $false }
         if (-not $fastFresh -and -not $pacedOut) {
             $lastFetchStartUtc = [DateTime]::UtcNow
             $fetchStartUtc = [DateTime]::UtcNow
@@ -5982,7 +6058,7 @@ function Invoke-CimWorkerLoop {
                         }
                     } catch { }
                 }
-                if ($fastDelivered) {
+                if ($fastDelivered -and -not $forceFetch) {
                     $errorStreak = 0
                     $lastFetchUtc = [DateTime]::UtcNow
                     Set-CimStatus -Section $Section `
@@ -6028,6 +6104,8 @@ function Invoke-CimWorkerLoop {
                     -ErrorMessage $_.Exception.Message `
                     -ErrorStreak $errorStreak `
                     -LastFetchDurationMs ([long]$watch.ElapsedMilliseconds)
+                Set-ProducerStat -Name ("cim:" + $Section) `
+                    -ErrorMessage $_.Exception.Message -AttemptOnly
                 if ($errorStreak -eq 1 -or ($errorStreak % 20) -eq 0) {
                     try {
                         Write-Host (("[cim] {0} のCIM取得に失敗" +
@@ -6041,6 +6119,9 @@ function Invoke-CimWorkerLoop {
         $elapsedMs = ([DateTime]::UtcNow - $loopStart).TotalMilliseconds
         $sleepMs = $script:IntervalMs - $elapsedMs
         if ($sleepMs -lt 0) { $sleepMs = 0 }
+        if ($sleepMs -gt $script:IntervalMs) {
+            $sleepMs = $script:IntervalMs
+        }
         $slept = 0
         while ($slept -lt $sleepMs -and
                -not $script:SharedState.Stop -and
@@ -6049,17 +6130,17 @@ function Invoke-CimWorkerLoop {
             $slice = [Math]::Min(50, $sleepMs - $slept)
             Start-Sleep -Milliseconds $slice
             $slept += $slice
-            # v1.8.4: heartbeat while waiting/paced out, so
-            # heartbeatAgeMs means "worker alive", not "last
-            # fetch finished" (they were identical in the
-            # 2026-12-24 diagnostics).
-            if (($slept % 250) -lt 50) {
-                Set-CimStatus -Section $Section `
-                    -InFlightSinceUtc $null `
-                    -LastFetchUtc $lastFetchUtc `
-                    -ErrorMessage $null `
-                    -ErrorStreak $errorStreak
-            }
+            # v1.8.6: heartbeat on EVERY slice. The v1.8.4
+            # condition (($slept % 250) -lt 50) with 50ms
+            # slices only fired at slept=250,500,... so a
+            # normal <=200ms wait never heartbeated and
+            # heartbeatAgeMs stayed identical to
+            # lastFetchAgeMs for memory/network/disk.
+            Set-CimStatus -Section $Section `
+                -InFlightSinceUtc $null `
+                -LastFetchUtc $lastFetchUtc `
+                -ErrorMessage $null `
+                -ErrorStreak $errorStreak
         }
       } catch {
         # v1.8.3: never die silently. Record and keep looping;
@@ -7929,8 +8010,25 @@ function Test-FastReaderAlive {
     $heartbeatHung = (-not $hangSection -and -not $breadcrumb -and
         $null -ne $heartbeatAgeSec -and $heartbeatAgeSec -gt 30 -and
         ((Get-Date) - $script:FastReaderLastStart).TotalSeconds -gt 30)
+    # v1.8.6: write-stall. The real PC showed heartbeatAgeMs=0
+    # and restarts=0 while no fast section had written for
+    # 351s -- heartbeat proved the sleep slices ran, not that
+    # sections were read. If the reader has been up >30s and
+    # its last section write is >20s old (or never), restart
+    # it with that reason recorded.
+    $writeStalled = $false
     if (-not $hangSection -and -not $readerDead -and
-        -not $heartbeatHung) {
+        -not $breadcrumb -and
+        ((Get-Date) - $script:FastReaderLastStart
+        ).TotalSeconds -gt 30) {
+        $lastWrite = $script:SharedState.FastReaderLastWriteUtc
+        if (-not $lastWrite -or
+            ($now - [DateTime]$lastWrite).TotalSeconds -gt 20) {
+            $writeStalled = $true
+        }
+    }
+    if (-not $hangSection -and -not $readerDead -and
+        -not $heartbeatHung -and -not $writeStalled) {
         return
     }
     $restartTimes = @(@($script:SharedState.FastReaderRestartTimes) |
@@ -8045,6 +8143,27 @@ function Test-FastReaderAlive {
         Write-Host (("[fastpath] 高速リーダーが停止していたため" +
             "約{0}秒後に再起動します。理由: {1}") -f $backoff,
             $deadReason) `
+            -ForegroundColor Yellow
+    } elseif ($writeStalled) {
+        $lastWriteText = "なし"
+        if ($script:SharedState.FastReaderLastWriteUtc) {
+            $lastWriteText = ("約{0}秒前" -f [Math]::Round(
+                ($now - [DateTime]$script:SharedState.`
+                    FastReaderLastWriteUtc).TotalSeconds))
+        }
+        $reasonText = (("高速リーダーは動作中ですが、" +
+            "セクション書き込みが止まっています" +
+            "（最終書き込み: {0}、周期回数: {1}）") -f
+            $lastWriteText,
+            [long]$script:SharedState.FastReaderCycleCount)
+        $script:SharedState.FastReaderLastError = [ordered]@{
+            message = $reasonText
+            atUtc   = $now.ToString("o")
+        }
+        $script:SharedState.FastReaderLastRestartReason =
+            $reasonText
+        Write-Host (("[fastpath] {0}。約{1}秒後に" +
+            "再起動します。") -f $reasonText, $backoff) `
             -ForegroundColor Yellow
     } else {
         # v1.8.3: heartbeat-hung restarts previously recorded
@@ -8217,6 +8336,35 @@ function Test-CimWorkersAlive {
             ).TotalSeconds -gt 12) {
             $hung = $true
             $heartbeatStale = $true
+        }
+        # v1.8.6: a worker that heartbeats but never publishes
+        # (skip-path bug, invisible fetch failures) is just as
+        # hung. If the section value is >20s old and this
+        # worker has been up >30s, abandon and restart it.
+        if (-not $hung -and
+            ($now - $entry.StartedUtc).TotalSeconds -gt 30) {
+            try {
+                $staleKey = $section
+                if ($section -eq "disk") {
+                    $staleKey = "diskFormatted"
+                }
+                $staleAgeSec = $null
+                if ($script:SharedState.Volatile.ContainsKey(
+                        $staleKey)) {
+                    $staleEntry =
+                        $script:SharedState.Volatile[$staleKey]
+                    if ($staleEntry.ReadUtc) {
+                        $staleAgeSec = ($now -
+                            [DateTime]$staleEntry.ReadUtc
+                        ).TotalSeconds
+                    }
+                }
+                if ($null -eq $staleAgeSec -or
+                    $staleAgeSec -gt 20) {
+                    $hung = $true
+                    $heartbeatStale = $true
+                }
+            } catch { }
         }
         if (-not $dead -and -not $hung) { continue }
         $backoff = Get-BackoffSeconds `
@@ -8875,6 +9023,12 @@ try {
                     Publish-InlineSnapshotIfStale
                     Test-FastReaderAlive
                     Test-RefresherAlive
+                    # v1.8.6: CIM watchdog must run under polling
+                    # load too. It previously ran only in idle
+                    # listener slices and /api/health, so with
+                    # the UI polling every 250ms a stalled CIM
+                    # worker was never restarted.
+                    Test-CimWorkersAlive
                     if (-not $script:CollectorAvailable) {
                         # Synchronous fallback (no script path / runspace
                         # could not start). Correct but may be slow.
@@ -8967,6 +9121,9 @@ try {
                             } else { $null })
                             loops = $pEntry.Loops
                             lastError = $pEntry.LastError
+                            lastAttemptAgeMs = $(if ($pEntry.LastAttemptUtc) {
+                                [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$pEntry.LastAttemptUtc).TotalMilliseconds)
+                            } else { $null })
                         }
                     }
                     # v1.8.3: one search-status computation so
@@ -9079,7 +9236,7 @@ try {
                                     $cimEntry = $script:SharedState.CimStatus[$sectionName]
                                 }
                                 if ($cimEntry) {
-                                    "{0}: streak={1} lastFetchAgeMs={2} inFlightAgeMs={3} heartbeatAgeMs={4} lastFetchDurationMs={5} error={6}" -f $sectionName, $cimEntry.ErrorStreak, $(if ($cimEntry.LastFetchUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.LastFetchUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.InFlightSinceUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.InFlightSinceUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.HeartbeatUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.HeartbeatUtc).TotalMilliseconds) } else { "null" }), $(if ($null -ne $cimEntry.LastFetchDurationMs) { [long]$cimEntry.LastFetchDurationMs } else { "null" }), $cimEntry.Error
+                                    "{0}: gen={7} streak={1} lastFetchAgeMs={2} inFlightAgeMs={3} heartbeatAgeMs={4} lastFetchDurationMs={5} error={6}" -f $sectionName, $cimEntry.ErrorStreak, $(if ($cimEntry.LastFetchUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.LastFetchUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.InFlightSinceUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.InFlightSinceUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.HeartbeatUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.HeartbeatUtc).TotalMilliseconds) } else { "null" }), $(if ($null -ne $cimEntry.LastFetchDurationMs) { [long]$cimEntry.LastFetchDurationMs } else { "null" }), $cimEntry.Error, $cimEntry.Generation
                                 } else {
                                     "{0}: (未開始)" -f $sectionName
                                 }
@@ -9116,6 +9273,17 @@ try {
                                 generation = $script:SharedState.CollectorPhase.Generation
                                 ageMs = [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.CollectorPhase.SinceUtc).TotalMilliseconds)
                             }
+                        } else { $null })
+                        sectionWriteAgeMs = [ordered]@{
+                            cpu = $(if ($script:SharedState.Volatile.ContainsKey("cpu")) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.Volatile["cpu"].ReadUtc).TotalMilliseconds) } else { $null })
+                            memory = $(if ($script:SharedState.Volatile.ContainsKey("memory")) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.Volatile["memory"].ReadUtc).TotalMilliseconds) } else { $null })
+                            network = $(if ($script:SharedState.Volatile.ContainsKey("network")) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.Volatile["network"].ReadUtc).TotalMilliseconds) } else { $null })
+                            disk = $(if ($script:SharedState.Volatile.ContainsKey("diskFormatted")) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.Volatile["diskFormatted"].ReadUtc).TotalMilliseconds) } else { $null })
+                            system = $(if ($script:SharedState.Volatile.ContainsKey("system")) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.Volatile["system"].ReadUtc).TotalMilliseconds) } else { $null })
+                        }
+                        fastReaderCycleCount = [long]$script:SharedState.FastReaderCycleCount
+                        fastReaderLastWriteAgeMs = $(if ($script:SharedState.FastReaderLastWriteUtc) {
+                            [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.FastReaderLastWriteUtc).TotalMilliseconds)
                         } else { $null })
                         producers = $producerStatsObject
                         fastExcludedCounters = @($script:SharedState.FastExcludedCounters.Keys)
