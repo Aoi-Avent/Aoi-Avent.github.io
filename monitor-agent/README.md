@@ -8,6 +8,8 @@
 
 v1.5.0からは、重い項目（smartctl、ストレージ構成、イベントログ、システム構成、プロセス一覧、GPUなどキャッシュ対象のすべて）を収集周期から完全に外し、**別の背景スレッド2本**が裏で更新する方式（stale-while-revalidate）になりました。収集周期では前回取得できた値をそのまま返し、期限切れの項目は裏で更新します。そのため、smartctlがUSBドライブで固まるような回があっても、スナップショットの更新（鮮度）が止まることはありません。起動直後の最初の数秒は、一部の詳細項目がnullのまま先に表示され、裏の取得が終わり次第埋まっていきます。
 
+v1.6.0からは、収集周期内で毎回取得する揮発性カウンター5件（CPU・メモリ・ネットワーク・ディスク速度・ディスクレイテンシ）も常駐スレッド4本で**並列取得**するようになりました。各クエリが約280msかかる環境では直列だと約1.1秒積み上がっていましたが、並列化で最も遅い1件＋マージ程度（数百ms）まで縮む想定です。並列取得に失敗した項目は従来の直列取得へ自動で切り替わり、表示は止まりません。
+
 ## 導入手順
 
 1. このフォルダ（`monitor-agent`）一式をPCの好きな場所に置きます（例：`ドキュメント\monitor-agent`）。日本語や空白を含むパスでも大丈夫です。
@@ -79,7 +81,7 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 取得できないもの：
 
 - **CPU温度・ファン回転数・電圧**は、Windows標準APIでは取得できません（マザーボード固有のセンサー情報のため）。上記のLibreHardwareMonitor連携を有効にすると表示できます。
-- **SMARTの生属性**（代替処理済みセクタ数など）は、smartmontools連携が無い場合は返しません。ストレージの温度・摩耗などは、Windows標準の `Get-StorageReliabilityCounter` で取れる範囲だけです。これも管理者権限が必要な環境があり、その場合は温度などがnullになり、`agent.warnings` に理由が入ります。
+- **SMARTの生属性**（代替処理済みセクタ数など）は、smartmontools連携が無い場合は返しません。ストレージの温度・摩耗などは、Windows標準の `Get-StorageReliabilityCounter` で取れる範囲だけです。これも管理者権限が必要な環境があり、その場合は温度などがnullになります。ただしsmartctlでSMART属性が取れているディスクについては警告を出しません（温度・消耗度はSMART欄で確認できます）。どちらでも取れないディスクがある場合だけ、そのドライブ名を挙げて `agent.warnings` に理由が入ります（v1.6.0〜）。
 - GPU温度・電力はNVIDIA（`nvidia-smi` がある場合）のみです。
 
 取得に失敗した項目があっても全体は止まらず、その項目がnullになり、理由がJSONの `agent.warnings` に入ります。
@@ -88,7 +90,7 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 
 - 収集は背景スレッドで既定約0.5秒ごと（`-IntervalMs` で変更可）に行われ、`/api/metrics` は最新スナップショットを即返します。1回の収集が目標周期を超えた場合は、待たずに次の収集へ進みます。
 - 起動直後、最初のスナップショットができる前は、`/api/metrics` は **503**（`{"error":"warming_up",...}`）を返します。`/api/health` はこの間も `ok` を返し、`snapshotReady` で準備状態が分かります。
-- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）、`agent.asyncRefreshMs` / `agent.asyncRefreshKey` は裏で最後に完了した重い項目の更新にかかった時間と項目名、`agent.asyncPendingCount` は更新待ち・更新中の項目数です（v1.5.0〜）。`/api/health` にも同じ非同期更新の状態が入ります。
+- JSONの `timestamp` はスナップショット取得時刻、`agent.collectionMs` はその収集にかかった時間、`agent.snapshotAgeMs` は応答時点でスナップショットが何ミリ秒前のものか、`agent.intervalMs` は設定された収集周期、`agent.collectionBreakdown` は収集1回のセクション別所要時間（cpuMs / memoryMs / gpuMs / networkMs / diskMs / processMs / systemMs / sensorsMs / otherMs、v1.4.0〜）、`agent.asyncRefreshMs` / `agent.asyncRefreshKey` は裏で最後に完了した重い項目の更新にかかった時間と項目名、`agent.asyncPendingCount` は更新待ち・更新中の項目数です（v1.5.0〜）。`agent.collectionMode` はその収集が揮発性カウンターを並列取得したか（`parallel`）直列取得したか（`serial`）を示します（v1.6.0〜）。並列時はcpu/memory/network/diskの各セクション時間が重なって進むため、`collectionBreakdown` の合計が `collectionMs`（実時間）を超えることがあります。`/api/health` にも同じ非同期更新の状態が入ります。
 - 背景収集でエラーが起きた場合は前回のスナップショットを返し続け、理由が `agent.warnings` の先頭に入ります。収集スレッド自体が死んだ場合は自動で再起動を試み、それでも開始できない場合は同期収集モード（応答は遅くなりますが表示は継続）に切り替わります。
 
 ## 収集間隔の変更（v1.3.0〜）
@@ -133,7 +135,7 @@ netsh http add urlacl url=http://127.0.0.1:17321/ user=$env:USERNAME
 
 ### 温度や摩耗率がnullになる
 
-`Get-StorageReliabilityCounter` に管理者権限が必要な環境では取得できません。エージェントを管理者として実行すれば取れる場合がありますが、必須ではありません。健康状態（Health）だけでも異常の目安になります。詳しく見たいときはCrystalDiskInfoを併用してください。
+`Get-StorageReliabilityCounter` に管理者権限が必要な環境では取得できません。smartmontools連携が有効なら温度・消耗度はSMART欄で確認でき、その場合この警告は出ません（v1.6.0〜）。エージェントを管理者として実行すれば取れる場合がありますが、必須ではありません。健康状態（Health）だけでも異常の目安になります。詳しく見たいときはCrystalDiskInfoを併用してください。
 
 ### GPU使用率が出ない／内蔵GPUの使用率がnull
 
@@ -146,7 +148,7 @@ netsh http add urlacl url=http://127.0.0.1:17321/ user=$env:USERNAME
 
 項目ごとの更新間隔は、ディスク構成・ネットワーク構成・システム情報・ビデオコントローラー・ストレージ信頼性情報・SMART 60秒、GPU約1秒、プロセス・TCP接続数・システムカウンター約2秒、センサー約2秒（LibreHardwareMonitor未起動時は10秒間隔で再試行）、ネットワーク累計・ゲートウェイPing・CPU実効クロック5秒、ページファイル10秒です。これらはすべて裏のスレッドで更新されるため、期限切れの回でも収集周期は止まらず、前回値が表示され続けます（表示が最大で更新間隔＋取得時間ぶん古くなる代わりに、鮮度が安定します）。
 
-収集周期の中で毎回取得するのは、CPU使用率・メモリ・ネットワーク速度・ディスク速度／レイテンシのパフォーマンスカウンター5件とJSON化だけです。`agent.collectionMs` は通常数百ms以下に収まる想定で、どのセクションが重いかは `agent.collectionBreakdown`、裏の更新で重い項目は `agent.asyncRefreshMs` / `agent.asyncRefreshKey` で確認できます。
+収集周期の中で毎回取得するのは、CPU使用率・メモリ・ネットワーク速度・ディスク速度／レイテンシのパフォーマンスカウンター5件とJSON化だけです。v1.6.0からはこの5件を並列取得するため、`agent.collectionMs` は最も遅いカウンター1件分＋マージ程度（数百ms以下）に収まる想定で、どのセクションが重いかは `agent.collectionBreakdown`、裏の更新で重い項目は `agent.asyncRefreshMs` / `agent.asyncRefreshKey` で確認できます。
 
 ### ディスクのモデル名・容量が出ない
 

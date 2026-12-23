@@ -26,7 +26,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.5.0"
+$AgentVersion = "1.6.0"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -422,6 +422,240 @@ function Get-CimInstances {
         }
     }
     return @(Get-CimInstance @queryParams)
+}
+
+
+# ------------------------------------------------ volatile parallel fetch
+# The five per-cycle performance-counter queries (CPU / memory /
+# network / disk formatted / disk raw) each cost ~280ms through WMI
+# on the reference PC, so serially they stacked up to ~1.1s per
+# collection even though every heavy item is already off-cycle
+# (v1.5.0). They are independent, so they now run concurrently on a
+# resident runspace pool (4 workers; the two disk queries share one
+# worker because the PerfDisk provider refresh is shared anyway).
+# Each pool runspace keeps its own CimSession in a global variable.
+# Workers return plain hashtables of primitive values, never live
+# CIM objects, so nothing WMI-bound crosses runspaces.
+# Any failure (pool cannot start, worker error/timeout) falls back
+# to the previous serial Get-CimInstances path for that section, so
+# display never stops; repeated pool failures disable parallelism
+# for the rest of the process instead of churning runspaces.
+$script:VolatilePool = $null
+$script:VolatileParallelDisabled = $false
+$script:VolatileParallelFailures = 0
+
+$script:VolatileWorkerScript = @'
+param($Jobs)
+try {
+    [System.Threading.Thread]::CurrentThread.Priority =
+        [System.Threading.ThreadPriority]::BelowNormal
+} catch { }
+$results = @{}
+foreach ($job in @($Jobs)) {
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        $queryParams = @{
+            ClassName   = [string]$job.ClassName
+            Property    = @($job.Property)
+            ErrorAction = "Stop"
+        }
+        $instances = $null
+        if (-not $global:AoiVolatileCimBroken) {
+            try {
+                if (-not $global:AoiVolatileCimSession) {
+                    $global:AoiVolatileCimSession =
+                        New-CimSession -ErrorAction Stop
+                }
+                $instances = @(Get-CimInstance @queryParams `
+                    -CimSession $global:AoiVolatileCimSession)
+            } catch {
+                $instances = @(Get-CimInstance @queryParams)
+                $global:AoiVolatileCimBroken = $true
+                if ($global:AoiVolatileCimSession) {
+                    try {
+                        Remove-CimSession $global:AoiVolatileCimSession `
+                            -ErrorAction SilentlyContinue
+                    } catch { }
+                    $global:AoiVolatileCimSession = $null
+                }
+            }
+        } else {
+            $instances = @(Get-CimInstance @queryParams)
+        }
+        $rows = New-Object System.Collections.ArrayList
+        foreach ($instance in $instances) {
+            $row = @{}
+            foreach ($name in @($job.Property)) {
+                try { $row[$name] = $instance.$name }
+                catch { $row[$name] = $null }
+            }
+            [void]$rows.Add($row)
+        }
+        $watch.Stop()
+        $results[[string]$job.Key] = @{
+            Instances  = @($rows.ToArray())
+            DurationMs = [long]$watch.ElapsedMilliseconds
+            Error      = $null
+        }
+    } catch {
+        $watch.Stop()
+        $results[[string]$job.Key] = @{
+            Instances  = @()
+            DurationMs = [long]$watch.ElapsedMilliseconds
+            Error      = $_.Exception.Message
+        }
+    }
+}
+return $results
+'@
+
+function Get-VolatileJobDefinitions {
+    # Single source of truth for the per-cycle queries, shared by the
+    # parallel fetch and the serial fallback so both request exactly
+    # the same classes/properties.
+    return @(
+        @{ Key = "cpu"; ClassName = "Win32_PerfFormattedData_PerfOS_Processor"
+           Property = @("Name","PercentProcessorTime","PercentUserTime","PercentPrivilegedTime","PercentInterruptTime","PercentDPCTime") },
+        @{ Key = "memory"; ClassName = "Win32_PerfFormattedData_PerfOS_Memory"
+           Property = @("AvailableBytes","CommittedBytes","CommitLimit","CacheBytes","PageFaultsPersec","PagesPersec","PoolPagedBytes","PoolNonpagedBytes","StandbyCacheNormalPriorityBytes","StandbyCacheReserveBytes","StandbyCacheCoreBytes","ModifiedPageListBytes","FreeAndZeroPageListBytes") },
+        @{ Key = "network"; ClassName = "Win32_PerfFormattedData_Tcpip_NetworkInterface"
+           Property = @("Name","BytesReceivedPersec","BytesSentPersec","PacketsReceivedPersec","PacketsSentPersec","PacketsReceivedErrors","PacketsOutboundErrors","PacketsReceivedDiscarded","PacketsOutboundDiscarded","CurrentBandwidth") },
+        @{ Key = "diskFormatted"; ClassName = "Win32_PerfFormattedData_PerfDisk_PhysicalDisk"
+           Property = @("Name","PercentDiskTime","DiskReadBytesPersec","DiskWriteBytesPersec","DiskReadsPersec","DiskWritesPersec","CurrentDiskQueueLength","AvgDiskBytesPerTransfer","AvgDiskReadQueueLength","AvgDiskWriteQueueLength","SplitIOPerSec","PercentIdleTime") },
+        @{ Key = "diskRaw"; ClassName = "Win32_PerfRawData_PerfDisk_PhysicalDisk"
+           Property = @("Name","Frequency_PerfTime","AvgDisksecPerRead","AvgDisksecPerRead_Base","AvgDisksecPerWrite","AvgDisksecPerWrite_Base") }
+    )
+}
+
+function Invoke-VolatileParallelFetch {
+    # Runs the volatile queries concurrently. Returns a hashtable
+    # Key -> @{ Instances; DurationMs; Error }, or $null when
+    # parallelism is unavailable/disabled (caller then uses the
+    # serial path for every section). Individual job errors are
+    # reported per key; the section helpers retry those serially.
+    if ($script:VolatileParallelDisabled) { return $null }
+    $definitions = Get-VolatileJobDefinitions
+    # Worker grouping: disk formatted+raw share one worker (same
+    # provider), the other three get one worker each.
+    $groups = @(
+        @($definitions | Where-Object { $_.Key -eq "cpu" }),
+        @($definitions | Where-Object { $_.Key -eq "memory" }),
+        @($definitions | Where-Object { $_.Key -eq "network" }),
+        @($definitions | Where-Object { $_.Key -like "disk*" })
+    )
+    try {
+        if (-not $script:VolatilePool) {
+            $script:VolatilePool =
+                [runspacefactory]::CreateRunspacePool(1, 4)
+            $script:VolatilePool.Open()
+        }
+        $pending = New-Object System.Collections.ArrayList
+        foreach ($group in $groups) {
+            $worker = [powershell]::Create()
+            $worker.RunspacePool = $script:VolatilePool
+            [void]$worker.AddScript($script:VolatileWorkerScript).
+                AddArgument(@($group))
+            [void]$pending.Add(@{
+                PowerShell = $worker
+                Async      = $worker.BeginInvoke()
+                Keys       = @($group | ForEach-Object { $_.Key })
+            })
+        }
+        $results = @{}
+        $hadError = $false
+        foreach ($entry in $pending) {
+            try {
+                # Jobs already run concurrently; waiting on each in
+                # turn only bounds the slowest. 5s is far above the
+                # observed ~300ms and only guards a hung WMI call.
+                $finished = $entry.Async.AsyncWaitHandle.WaitOne(5000)
+                if (-not $finished) {
+                    try { $entry.PowerShell.Stop() } catch { }
+                    throw "揮発性カウンター取得がタイムアウトしました"
+                }
+                $output = @($entry.PowerShell.EndInvoke($entry.Async))
+                $map = $null
+                if ($output.Count -gt 0) { $map = $output[0] }
+                foreach ($key in $entry.Keys) {
+                    if ($map -and $map.ContainsKey($key)) {
+                        $results[$key] = $map[$key]
+                        if ($map[$key].Error) { $hadError = $true }
+                    } else {
+                        $results[$key] = @{
+                            Instances = @(); DurationMs = 0
+                            Error = "並列ワーカーから結果が返りませんでした"
+                        }
+                        $hadError = $true
+                    }
+                }
+            } catch {
+                $hadError = $true
+                foreach ($key in $entry.Keys) {
+                    if (-not $results.ContainsKey($key)) {
+                        $results[$key] = @{
+                            Instances = @(); DurationMs = 0
+                            Error = $_.Exception.Message
+                        }
+                    }
+                }
+                # A timed-out / crashed worker may have poisoned its
+                # pool runspace; rebuild the pool for the next cycle.
+                if ($script:VolatilePool) {
+                    try { $script:VolatilePool.Close() } catch { }
+                    try { $script:VolatilePool.Dispose() } catch { }
+                    $script:VolatilePool = $null
+                }
+            } finally {
+                try { $entry.PowerShell.Dispose() } catch { }
+            }
+        }
+        if ($hadError) {
+            $script:VolatileParallelFailures++
+            if ($script:VolatileParallelFailures -ge 3) {
+                # Parallelism keeps failing on this machine; stop
+                # churning and stay on the serial path.
+                $script:VolatileParallelDisabled = $true
+                if ($script:VolatilePool) {
+                    try { $script:VolatilePool.Close() } catch { }
+                    try { $script:VolatilePool.Dispose() } catch { }
+                    $script:VolatilePool = $null
+                }
+            }
+        } else {
+            $script:VolatileParallelFailures = 0
+        }
+        return $results
+    } catch {
+        $script:VolatileParallelFailures++
+        if ($script:VolatileParallelFailures -ge 3) {
+            $script:VolatileParallelDisabled = $true
+        }
+        if ($script:VolatilePool) {
+            try { $script:VolatilePool.Close() } catch { }
+            try { $script:VolatilePool.Dispose() } catch { }
+            $script:VolatilePool = $null
+        }
+        return $null
+    }
+}
+
+function Get-VolatileInstances {
+    # Instances for one volatile section: the prefetched parallel
+    # result when available, otherwise (or when that job failed) the
+    # serial query. Throws on failure; callers add their warning.
+    param(
+        [string]$Key,
+        $Prefetched
+    )
+    if ($Prefetched -and $Prefetched.ContainsKey($Key) -and
+        -not $Prefetched[$Key].Error) {
+        return @($Prefetched[$Key].Instances)
+    }
+    $definition = Get-VolatileJobDefinitions |
+        Where-Object { $_.Key -eq $Key } | Select-Object -First 1
+    if (-not $definition) { throw "不明な揮発性クエリです: $Key" }
+    return @(Get-CimInstances -ClassName $definition.ClassName `
+        -Property $definition.Property)
 }
 
 function Get-NormalizedName {
@@ -1183,8 +1417,9 @@ function Produce-DiskStatic {
         }
         $driveByIndex = @{}
         foreach ($drive in $diskDrives) {
-            if ($null -ne $drive.Index) {
-                $driveByIndex[[int]$drive.Index] = $drive
+            $driveIndex = ConvertTo-IntOrNull $drive.Index
+            if ($null -ne $driveIndex) {
+                $driveByIndex[$driveIndex] = $drive
             }
         }
 
@@ -1196,7 +1431,7 @@ function Produce-DiskStatic {
                 if ($null -eq $drive.Index) { continue }
                 $status = ConvertTo-TextOrNull $drive.Status
                 [void]$synthesized.Add(@{
-                    Number            = [int]$drive.Index
+                    Number            = ConvertTo-IntOrNull $drive.Index
                     FriendlyName      = ConvertTo-TextOrNull $drive.Model
                     BusType           = ConvertTo-TextOrNull $drive.InterfaceType
                     HealthStatus      = $(if ($status -eq "OK") { "Healthy" } else { $status })
@@ -1214,12 +1449,13 @@ function Produce-DiskStatic {
         }
 
         $result = New-Object System.Collections.ArrayList
-        foreach ($disk in @($disks | Sort-Object { [int]$_.Number })) {
+        foreach ($disk in @($disks | Sort-Object { $n = ConvertTo-IntOrNull $_.Number; if ($null -eq $n) { 9999 } else { $n } })) {
             $number = $null
             try {
-                $number = [int]$disk.Number
+                $number = ConvertTo-IntOrNull $disk.Number
+                if ($null -eq $number) { continue }
                 $letters = New-Object System.Collections.ArrayList
-                foreach ($partition in @($partitions | Where-Object { [int]$_.DiskNumber -eq $number })) {
+                foreach ($partition in @($partitions | Where-Object { (ConvertTo-IntOrNull $_.DiskNumber) -eq $number })) {
                     $letter = [string]$partition.DriveLetter
                     if ($letter -match "^[A-Za-z]$") {
                         $upper = $letter.ToUpperInvariant()
@@ -1251,13 +1487,15 @@ function Produce-DiskStatic {
                         if ($filesystem -and -not $filesystems.Contains($filesystem)) {
                             [void]$filesystems.Add($filesystem)
                         }
-                        if ($null -ne $volume.Size) {
+                        $volumeSize = ConvertTo-LongOrNull $volume.Size
+                        if ($null -ne $volumeSize) {
                             if ($null -eq $sizeBytes) { $sizeBytes = [long]0 }
-                            $sizeBytes += [long]$volume.Size
+                            $sizeBytes += $volumeSize
                         }
-                        if ($null -ne $volume.SizeRemaining) {
+                        $volumeFree = ConvertTo-LongOrNull $volume.SizeRemaining
+                        if ($null -ne $volumeFree) {
                             if ($null -eq $freeBytes) { $freeBytes = [long]0 }
-                            $freeBytes += [long]$volume.SizeRemaining
+                            $freeBytes += $volumeFree
                         }
                     } elseif ($logicalByLetter.ContainsKey($letter)) {
                         # Get-Volume unavailable: Win32_LogicalDisk fallback.
@@ -1268,13 +1506,15 @@ function Produce-DiskStatic {
                         if ($filesystem -and -not $filesystems.Contains($filesystem)) {
                             [void]$filesystems.Add($filesystem)
                         }
-                        if ($null -ne $logical.Size) {
+                        $logicalSize = ConvertTo-LongOrNull $logical.Size
+                        if ($null -ne $logicalSize) {
                             if ($null -eq $sizeBytes) { $sizeBytes = [long]0 }
-                            $sizeBytes += [long]$logical.Size
+                            $sizeBytes += $logicalSize
                         }
-                        if ($null -ne $logical.FreeSpace) {
+                        $logicalFree = ConvertTo-LongOrNull $logical.FreeSpace
+                        if ($null -ne $logicalFree) {
                             if ($null -eq $freeBytes) { $freeBytes = [long]0 }
-                            $freeBytes += [long]$logical.FreeSpace
+                            $freeBytes += $logicalFree
                         }
                     }
                 }
@@ -1349,7 +1589,14 @@ function Produce-DiskStatic {
                     Firmware          = $firmware
                     SerialMasked      = Get-MaskedSerial $serial
                     PartitionStyle    = ConvertTo-TextOrNull $disk.PartitionStyle
-                    SpindleRpm        = $(if ($physical -and $physical.SpindleSpeed -and [int]$physical.SpindleSpeed -gt 0) { [int]$physical.SpindleSpeed } else { $null })
+                    SpindleRpm        = $(if ($physical) {
+                        # SpindleSpeed is the string "Unknown" for
+                        # some USB enclosures; a direct [int] cast
+                        # threw and blanked the whole disk entry
+                        # behind a conversion warning (E:, v1.5.0).
+                        $rpm = ConvertTo-IntOrNull $physical.SpindleSpeed
+                        if ($null -ne $rpm -and $rpm -gt 0) { $rpm } else { $null }
+                    } else { $null })
                     LogicalSectorSize = ConvertTo-LongOrNull $disk.LogicalSectorSize
                     PhysicalSectorSize = ConvertTo-LongOrNull $disk.PhysicalSectorSize
                     AllocatedSizeBytes = ConvertTo-LongOrNull $disk.AllocatedSize
@@ -1427,6 +1674,7 @@ function Produce-DiskReliability {
             return @{ Map = $map }
         }
         $failureCount = 0
+        $failedDeviceIds = New-Object System.Collections.ArrayList
         $index = 0
         foreach ($physical in $physicalDisks) {
             try {
@@ -1455,13 +1703,22 @@ function Produce-DiskReliability {
                 }
             } catch {
                 $failureCount++
+                if ($null -ne $physical.DeviceId) {
+                    [void]$failedDeviceIds.Add([string]$physical.DeviceId)
+                }
             }
             $index++
         }
-        if ($failureCount -gt 0) {
-            Add-AgentWarning "StorageReliabilityCounterを取得できませんでした（管理者権限が必要な場合があります）。温度・摩耗などはnullになります。"
+        # No warning here: whether this matters depends on smartctl
+        # coverage, which only the collector knows. It warns only
+        # about disks that have neither reliability data nor SMART
+        # attributes (v1.6.0; previously this warned even when the
+        # SMART欄 already showed temperature/wear).
+        return @{
+            Map             = $map
+            FailureCount    = $failureCount
+            FailedDeviceIds = @($failedDeviceIds.ToArray())
         }
-        return @{ Map = $map }
     
 }
 
@@ -1783,13 +2040,13 @@ function Get-SystemDetails {
 }
 
 function Get-CpuMetrics {
-    param($SystemInfo)
+    param($SystemInfo, $Prefetched)
     $usage = $null
     $userPercent = $null; $privilegedPercent = $null
     $interruptPercent = $null; $dpcPercent = $null
     $perCore = New-Object System.Collections.ArrayList
     try {
-        $instances = @(Get-CimInstances -ClassName Win32_PerfFormattedData_PerfOS_Processor -Property @("Name","PercentProcessorTime","PercentUserTime","PercentPrivilegedTime","PercentInterruptTime","PercentDPCTime"))
+        $instances = @(Get-VolatileInstances -Key "cpu" -Prefetched $Prefetched)
         $coreRows = New-Object System.Collections.ArrayList
         foreach ($instance in $instances) {
             if ($instance.Name -eq "_Total") {
@@ -1858,7 +2115,7 @@ function Get-CpuMetrics {
 }
 
 function Get-MemoryMetrics {
-    param($SystemInfo)
+    param($SystemInfo, $Prefetched)
     $totalBytes = $null
     $freeBytes = $null
     if ($SystemInfo) {
@@ -1874,7 +2131,7 @@ function Get-MemoryMetrics {
     $standbyCacheBytes = $null; $modifiedPageListBytes = $null
     $freeZeroPageListBytes = $null
     try {
-        $memory = Get-CimInstances -ClassName Win32_PerfFormattedData_PerfOS_Memory -Property @("AvailableBytes","CommittedBytes","CommitLimit","CacheBytes","PageFaultsPersec","PagesPersec","PoolPagedBytes","PoolNonpagedBytes","StandbyCacheNormalPriorityBytes","StandbyCacheReserveBytes","StandbyCacheCoreBytes","ModifiedPageListBytes","FreeAndZeroPageListBytes") |
+        $memory = Get-VolatileInstances -Key "memory" -Prefetched $Prefetched |
             Select-Object -First 1
         if ($null -ne $memory.AvailableBytes) {
             $freeBytes = [long]$memory.AvailableBytes
@@ -2001,11 +2258,12 @@ function Get-GatewayLatency {
 }
 
 function Get-NetworkMetrics {
+    param($Prefetched)
     $static = Get-NetworkStatic
     $formattedByKey = @{}
     $rawByKey = @{}
     try {
-        foreach ($instance in @(Get-CimInstances -ClassName Win32_PerfFormattedData_Tcpip_NetworkInterface -Property @("Name","BytesReceivedPersec","BytesSentPersec","PacketsReceivedPersec","PacketsSentPersec","PacketsReceivedErrors","PacketsOutboundErrors","PacketsReceivedDiscarded","PacketsOutboundDiscarded","CurrentBandwidth"))) {
+        foreach ($instance in @(Get-VolatileInstances -Key "network" -Prefetched $Prefetched)) {
             $formattedByKey[(Get-NormalizedName ([string]$instance.Name))] = $instance
         }
     } catch {
@@ -2121,6 +2379,7 @@ function Get-DiskSmart {
 }
 
 function Get-DiskMetrics {
+    param($Prefetched)
     $static = Get-DiskStatic
     $reliability = Get-DiskReliability
     $reliabilityMap = @{}
@@ -2129,7 +2388,7 @@ function Get-DiskMetrics {
     $formattedByNumber = @{}
     $instanceByNumber = @{}
     try {
-        foreach ($instance in @(Get-CimInstances -ClassName Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Property @("Name","PercentDiskTime","DiskReadBytesPersec","DiskWriteBytesPersec","DiskReadsPersec","DiskWritesPersec","CurrentDiskQueueLength","AvgDiskBytesPerTransfer","AvgDiskReadQueueLength","AvgDiskWriteQueueLength","SplitIOPerSec","PercentIdleTime"))) {
+        foreach ($instance in @(Get-VolatileInstances -Key "diskFormatted" -Prefetched $Prefetched)) {
             if ($instance.Name -eq "_Total") { continue }
             if ($instance.Name -match "^(\d+)\s*(.*)$") {
                 $number = [int]$Matches[1]
@@ -2144,7 +2403,7 @@ function Get-DiskMetrics {
     # Latency from raw average-timer counter deltas (per instance).
     $latencyByNumber = @{}
     try {
-        foreach ($raw in @(Get-CimInstances -ClassName Win32_PerfRawData_PerfDisk_PhysicalDisk -Property @("Name","Frequency_PerfTime","AvgDisksecPerRead","AvgDisksecPerRead_Base","AvgDisksecPerWrite","AvgDisksecPerWrite_Base"))) {
+        foreach ($raw in @(Get-VolatileInstances -Key "diskRaw" -Prefetched $Prefetched)) {
             if ($raw.Name -eq "_Total") { continue }
             if ($raw.Name -notmatch "^(\d+)\s*(.*)$") { continue }
             $number = [int]$Matches[1]
@@ -2384,6 +2643,29 @@ function Get-DiskMetrics {
             smart             = $(if ($smartMap.ContainsKey([string]$number)) { $smartMap[[string]$number] } else { $null })
         })
     }
+    if ($reliability -and $reliability.FailureCount -gt 0) {
+        $uncovered = New-Object System.Collections.ArrayList
+        foreach ($built in $disks) {
+            $hasReliability = ($null -ne $built.temperatureC -or
+                $null -ne $built.wearPercent -or
+                $null -ne $built.powerOnHours)
+            if (-not $hasReliability -and -not $built.smart) {
+                $label = $null
+                if (@($built.letters).Count -gt 0) {
+                    $label = (@($built.letters) -join "/") + ":"
+                } else {
+                    $label = "ディスク" + $built.diskNumber
+                }
+                [void]$uncovered.Add($label)
+            }
+        }
+        if ($uncovered.Count -gt 0) {
+            Add-AgentWarning (("温度・消耗度を取得できないディスクがあります（{0}）。" +
+                "StorageReliabilityCounterは管理者権限が必要な場合があり、" +
+                "smartctlでも取得できませんでした。") -f
+                (@($uncovered.ToArray()) -join "、"))
+        }
+    }
     return @($disks.ToArray())
 }
 
@@ -2484,18 +2766,37 @@ function Get-MetricsJson {
         $script:LogicalProcessors = [int]$systemInfo.CpuThreads
     }
     $breakdown.systemMs += [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
-    $cpu = Get-CpuMetrics -SystemInfo $systemInfo
-    $breakdown.cpuMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
-    $memory = Get-MemoryMetrics -SystemInfo $systemInfo
-    $breakdown.memoryMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
+    # Volatile counters concurrently (v1.6.0). Breakdown entries for
+    # cpu/memory/network/disk are each section's own query+merge
+    # time; because the queries overlap, their sum can exceed
+    # collectionMs (the wall-clock total). collectionMode says
+    # which path produced this snapshot.
+    $prefetched = Invoke-VolatileParallelFetch
+    $collectionMode = $(if ($prefetched) { "parallel" } else { "serial" })
+    $jobMs = @{}
+    if ($prefetched) {
+        foreach ($key in $prefetched.Keys) {
+            $jobMs[$key] = [long]$prefetched[$key].DurationMs
+        }
+    }
+    $sectionWatch.Restart()
+    $cpu = Get-CpuMetrics -SystemInfo $systemInfo -Prefetched $prefetched
+    $breakdown.cpuMs = [long]$sectionWatch.ElapsedMilliseconds +
+        [long]$jobMs["cpu"]; $sectionWatch.Restart()
+    $memory = Get-MemoryMetrics -SystemInfo $systemInfo -Prefetched $prefetched
+    $breakdown.memoryMs = [long]$sectionWatch.ElapsedMilliseconds +
+        [long]$jobMs["memory"]; $sectionWatch.Restart()
     $gpuResult = Get-GpuMetrics
     $breakdown.gpuMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $gpus = @()
     if ($gpuResult -and $gpuResult.Gpus) { $gpus = @($gpuResult.Gpus) }
-    $network = Get-NetworkMetrics
-    $breakdown.networkMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
-    $disks = @(Get-DiskMetrics)
-    $breakdown.diskMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
+    $network = Get-NetworkMetrics -Prefetched $prefetched
+    $breakdown.networkMs = [long]$sectionWatch.ElapsedMilliseconds +
+        [long]$jobMs["network"]; $sectionWatch.Restart()
+    $disks = @(Get-DiskMetrics -Prefetched $prefetched)
+    $breakdown.diskMs = [long]$sectionWatch.ElapsedMilliseconds +
+        [long]$jobMs["diskFormatted"] + [long]$jobMs["diskRaw"]
+    $sectionWatch.Restart()
     $processResult = Get-ProcessMetrics
     $breakdown.processMs = [long]$sectionWatch.ElapsedMilliseconds; $sectionWatch.Restart()
     $processes = @()
@@ -2524,8 +2825,9 @@ function Get-MetricsJson {
     }
 
     $stopwatch.Stop()
-    $sectionTotal = $breakdown.cpuMs + $breakdown.memoryMs + $breakdown.gpuMs +
-        $breakdown.networkMs + $breakdown.diskMs + $breakdown.processMs +
+    # cpu/memory/network/disk overlap in parallel mode, so they are
+    # excluded from the wall-clock accounting for otherMs.
+    $sectionTotal = $breakdown.gpuMs + $breakdown.processMs +
         $breakdown.systemMs + $breakdown.sensorsMs
     $breakdown.otherMs = [long][Math]::Max(0,
         $stopwatch.ElapsedMilliseconds - $sectionTotal)
@@ -2609,6 +2911,7 @@ function Get-MetricsJson {
             startedAt    = $script:StartedAt
             collectionMs = [long]$stopwatch.ElapsedMilliseconds
             collectionBreakdown = $breakdown
+            collectionMode = $collectionMode
             asyncRefreshMs = $script:RefreshState.LastDurationMs
             asyncRefreshKey = $script:RefreshState.LastKey
             asyncPendingCount = $script:RefreshState.Pending.Count

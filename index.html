@@ -1637,7 +1637,7 @@ function renderMonitor(data, mode) {
     ${detailSection(data, mode)}
     ${warnings.length ? `<div class="mon-offline" style="margin-top:14px"><h2>取得できなかった項目</h2>
       ${warnings.map((w) => esc(w)).join("<br>")}
-      <br><small>CPU温度・ファン・電圧は、Libre Hardware Monitor のWebサーバー（8085）を有効にするとセンサー欄に表示されます。</small></div>` : ""}
+      ${data.sensors ? "" : "<br><small>CPU温度・ファン・電圧は、Libre Hardware Monitor のWebサーバー（8085）を有効にするとセンサー欄に表示されます。</small>"}</div>` : ""}
     <div class="mon-settings">
       <span>エージェントURL</span>
       <input id="monitorUrlInput" value="${esc(monitorUrl)}" spellcheck="false">
