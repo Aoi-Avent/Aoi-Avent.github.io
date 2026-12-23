@@ -22,11 +22,16 @@ param(
     [switch]$CollectorWorker,
     # Internal: set when this script is re-invoked inside a background
     # refresh runspace (stale-while-revalidate cache producer).
-    [switch]$RefreshWorker
+    [switch]$RefreshWorker,
+    # Internal: collector generation. Only the collector whose
+    # generation matches SharedState.ActiveGeneration may publish;
+    # a superseded (watchdog-abandoned) collector exits instead of
+    # overwriting newer snapshots if it ever wakes up.
+    [int]$CollectorGeneration = 0
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.6.0"
+$AgentVersion = "1.6.1"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -47,6 +52,15 @@ if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
         Error             = $null
         ConsecutiveErrors = 0
         Stop              = $false
+        ActiveGeneration  = 0
+        ForceSerial       = $false
+        CollectorHeartbeatUtc = $null
+        LastCollectionUtc = $null
+        CollectionMode    = $null
+        PoolState         = $null
+        WatchdogRestarts  = 0
+        ConsecutiveWatchdogRestarts = 0
+        LastWatchdogRestartUtc = $null
     })
 }
 # Stale-while-revalidate refresh state, shared between the HTTP process,
@@ -72,9 +86,29 @@ if (Get-Variable -Name "RefreshSharedState" -ErrorAction SilentlyContinue) {
         LastKey        = $null
         Completed      = 0
         Errors         = 0
+        LastCompletedUtc = $null
+        WorkerRestarts = 0
+        LastWorkerRestartUtc = $null
     })
 }
 try { $script:SharedState.Refresh = $script:RefreshState } catch { }
+foreach ($pair in @(
+    @("ActiveGeneration", 0), @("ForceSerial", $false),
+    @("CollectorHeartbeatUtc", $null), @("LastCollectionUtc", $null),
+    @("CollectionMode", $null), @("PoolState", $null),
+    @("WatchdogRestarts", 0), @("ConsecutiveWatchdogRestarts", 0),
+    @("LastWatchdogRestartUtc", $null))) {
+    if (-not $script:SharedState.ContainsKey($pair[0])) {
+        $script:SharedState[$pair[0]] = $pair[1]
+    }
+}
+foreach ($pair in @(
+    @("LastCompletedUtc", $null), @("WorkerRestarts", 0),
+    @("LastWorkerRestartUtc", $null))) {
+    if (-not $script:RefreshState.ContainsKey($pair[0])) {
+        $script:RefreshState[$pair[0]] = $pair[1]
+    }
+}
 # smartctl per-disk backoff state is shared across refresh workers so
 # last-good attributes do not flicker between workers.
 if (-not $script:RefreshState.ContainsKey("SmartDiskState") -or
@@ -443,6 +477,12 @@ function Get-CimInstances {
 $script:VolatilePool = $null
 $script:VolatileParallelDisabled = $false
 $script:VolatileParallelFailures = 0
+$script:VolatileParallelDisabledUntil = [DateTime]::MinValue
+$script:VolatileTimeouts = 0
+# Last good instances per volatile section, so a timed-out cycle
+# shows the previous values instead of blanks or a serial retry
+# against the same possibly-hung WMI provider.
+$script:LastVolatile = @{}
 
 $script:VolatileWorkerScript = @'
 param($Jobs)
@@ -528,27 +568,52 @@ function Get-VolatileJobDefinitions {
 }
 
 function Invoke-VolatileParallelFetch {
-    # Runs the volatile queries concurrently. Returns a hashtable
-    # Key -> @{ Instances; DurationMs; Error }, or $null when
-    # parallelism is unavailable/disabled (caller then uses the
-    # serial path for every section). Individual job errors are
-    # reported per key; the section helpers retry those serially.
-    if ($script:VolatileParallelDisabled) { return $null }
+    # Runs the volatile queries concurrently under ONE deadline for
+    # the whole fetch. Returns Key -> @{ Instances; DurationMs;
+    # Error; Timeout }, or $null when parallelism is
+    # unavailable/disabled (caller then uses the serial path).
+    #
+    # v1.6.1 freeze fix: on timeout we must NOT call
+    # PowerShell.Stop(), RunspacePool.Close()/Dispose() or
+    # PowerShell.Dispose() on the unfinished workers. All of those
+    # wait synchronously for the pipeline, and a pipeline stuck in
+    # a native WMI call may never answer -- that is how the
+    # collector itself froze in v1.6.0 (first snapshot published,
+    # then nothing; the runspace still reported "Running", so the
+    # old dead-only watchdog never fired). Instead the unfinished
+    # workers and their pool are abandoned (BeginStop is requested
+    # but never awaited), parallelism cools down for 60s, and the
+    # section falls back to its previous value for this cycle.
+    if ($script:SharedState.ForceSerial) {
+        $script:SharedState.PoolState = "disabled-force-serial"
+        return $null
+    }
+    if ($script:VolatileParallelDisabled) {
+        $script:SharedState.PoolState = "disabled"
+        return $null
+    }
+    if ([DateTime]::UtcNow -lt $script:VolatileParallelDisabledUntil) {
+        $script:SharedState.PoolState = "cooldown"
+        return $null
+    }
     $definitions = Get-VolatileJobDefinitions
-    # Worker grouping: disk formatted+raw share one worker (same
-    # provider), the other three get one worker each.
     $groups = @(
         @($definitions | Where-Object { $_.Key -eq "cpu" }),
         @($definitions | Where-Object { $_.Key -eq "memory" }),
         @($definitions | Where-Object { $_.Key -eq "network" }),
         @($definitions | Where-Object { $_.Key -like "disk*" })
     )
+    # Whole-fetch deadline: generous vs the observed ~300-470ms,
+    # but one collection must never occupy the collector for long.
+    $deadlineMs = [Math]::Min(2500,
+        [Math]::Max(1200, $script:IntervalMs * 4))
     try {
         if (-not $script:VolatilePool) {
             $script:VolatilePool =
                 [runspacefactory]::CreateRunspacePool(1, 4)
             $script:VolatilePool.Open()
         }
+        $script:SharedState.PoolState = "running"
         $pending = New-Object System.Collections.ArrayList
         foreach ($group in $groups) {
             $worker = [powershell]::Create()
@@ -559,31 +624,43 @@ function Invoke-VolatileParallelFetch {
                 PowerShell = $worker
                 Async      = $worker.BeginInvoke()
                 Keys       = @($group | ForEach-Object { $_.Key })
+                Done       = $false
             })
         }
         $results = @{}
         $hadError = $false
-        foreach ($entry in $pending) {
+        $timedOut = $false
+        $fetchWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $open = @($pending | Where-Object { -not $_.Done })
+            if ($open.Count -eq 0) { break }
+            $remaining = $deadlineMs - $fetchWatch.ElapsedMilliseconds
+            if ($remaining -le 0) { $timedOut = $true; break }
+            $handles = @($open | ForEach-Object {
+                $_.Async.AsyncWaitHandle })
+            $index = [System.Threading.WaitHandle]::WaitAny(
+                [System.Threading.WaitHandle[]]$handles,
+                [int]$remaining)
+            if ($index -eq [System.Threading.WaitHandle]::WaitTimeout) {
+                $timedOut = $true
+                break
+            }
+            $entry = $open[$index]
+            $entry.Done = $true
             try {
-                # Jobs already run concurrently; waiting on each in
-                # turn only bounds the slowest. 5s is far above the
-                # observed ~300ms and only guards a hung WMI call.
-                $finished = $entry.Async.AsyncWaitHandle.WaitOne(5000)
-                if (-not $finished) {
-                    try { $entry.PowerShell.Stop() } catch { }
-                    throw "揮発性カウンター取得がタイムアウトしました"
-                }
                 $output = @($entry.PowerShell.EndInvoke($entry.Async))
                 $map = $null
                 if ($output.Count -gt 0) { $map = $output[0] }
                 foreach ($key in $entry.Keys) {
                     if ($map -and $map.ContainsKey($key)) {
                         $results[$key] = $map[$key]
+                        $results[$key].Timeout = $false
                         if ($map[$key].Error) { $hadError = $true }
                     } else {
                         $results[$key] = @{
                             Instances = @(); DurationMs = 0
                             Error = "並列ワーカーから結果が返りませんでした"
+                            Timeout = $false
                         }
                         $hadError = $true
                     }
@@ -595,26 +672,59 @@ function Invoke-VolatileParallelFetch {
                         $results[$key] = @{
                             Instances = @(); DurationMs = 0
                             Error = $_.Exception.Message
+                            Timeout = $false
                         }
                     }
                 }
-                # A timed-out / crashed worker may have poisoned its
-                # pool runspace; rebuild the pool for the next cycle.
-                if ($script:VolatilePool) {
-                    try { $script:VolatilePool.Close() } catch { }
-                    try { $script:VolatilePool.Dispose() } catch { }
-                    $script:VolatilePool = $null
-                }
             } finally {
+                # Pipeline already finished: Dispose cannot block.
                 try { $entry.PowerShell.Dispose() } catch { }
             }
+        }
+        if ($timedOut) {
+            $script:VolatileTimeouts++
+            $script:VolatileParallelFailures++
+            foreach ($entry in @($pending | Where-Object {
+                -not $_.Done })) {
+                foreach ($key in $entry.Keys) {
+                    $results[$key] = @{
+                        Instances = @()
+                        DurationMs = [long]$fetchWatch.ElapsedMilliseconds
+                        Error = "揮発性カウンター取得がタイムアウトしました（前回値を使用）"
+                        Timeout = $true
+                    }
+                }
+                # Abandon, never wait: request stop asynchronously
+                # and drop every reference to worker and pool.
+                try {
+                    [void]$entry.PowerShell.BeginStop($null, $null)
+                } catch { }
+            }
+            $script:VolatilePool = $null
+            $script:VolatileParallelDisabledUntil =
+                [DateTime]::UtcNow.AddSeconds(60)
+            $script:SharedState.PoolState = "abandoned-timeout"
+            if ($script:VolatileTimeouts -ge 3) {
+                $script:VolatileParallelDisabled = $true
+                $script:SharedState.PoolState = "disabled"
+            }
+            Add-AgentWarning ("揮発性カウンターの並列取得が" +
+                "$deadlineMs msでタイムアウトしました。" +
+                "前回値を表示し、60秒間は直列取得に切り替えます。")
+            try {
+                Write-Host ("[watchdog] 並列取得タイムアウト" +
+                    "（$($script:VolatileTimeouts)回目）。" +
+                    "ワーカーを放棄し60秒間直列取得します。") `
+                    -ForegroundColor Yellow
+            } catch { }
+            return $results
         }
         if ($hadError) {
             $script:VolatileParallelFailures++
             if ($script:VolatileParallelFailures -ge 3) {
-                # Parallelism keeps failing on this machine; stop
-                # churning and stay on the serial path.
                 $script:VolatileParallelDisabled = $true
+                $script:SharedState.PoolState = "disabled"
+                # Every pipeline finished, so closing cannot block.
                 if ($script:VolatilePool) {
                     try { $script:VolatilePool.Close() } catch { }
                     try { $script:VolatilePool.Dispose() } catch { }
@@ -630,32 +740,56 @@ function Invoke-VolatileParallelFetch {
         if ($script:VolatileParallelFailures -ge 3) {
             $script:VolatileParallelDisabled = $true
         }
-        if ($script:VolatilePool) {
-            try { $script:VolatilePool.Close() } catch { }
-            try { $script:VolatilePool.Dispose() } catch { }
-            $script:VolatilePool = $null
-        }
+        # Do not Close/Dispose the pool here either: pipelines may
+        # still be running on it. Dropping the reference is enough.
+        $script:VolatilePool = $null
+        $script:SharedState.PoolState = "error"
         return $null
     }
 }
 
 function Get-VolatileInstances {
     # Instances for one volatile section: the prefetched parallel
-    # result when available, otherwise (or when that job failed) the
-    # serial query. Throws on failure; callers add their warning.
+    # result when available. A parallel TIMEOUT never retries
+    # serially in the same cycle (the provider may be hung; a
+    # synchronous retry would hang the collector with no deadline
+    # at all) -- the previous value is returned instead. Fast
+    # parallel errors still retry serially once. Throws only when
+    # there is no previous value to fall back on.
     param(
         [string]$Key,
         $Prefetched
     )
-    if ($Prefetched -and $Prefetched.ContainsKey($Key) -and
-        -not $Prefetched[$Key].Error) {
-        return @($Prefetched[$Key].Instances)
+    if ($Prefetched -and $Prefetched.ContainsKey($Key)) {
+        $entry = $Prefetched[$Key]
+        if (-not $entry.Error) {
+            $instances = @($entry.Instances)
+            $script:LastVolatile[$Key] = $instances
+            return $instances
+        }
+        if ($entry.Timeout) {
+            if ($script:LastVolatile.ContainsKey($Key)) {
+                return @($script:LastVolatile[$Key])
+            }
+            throw $entry.Error
+        }
     }
     $definition = Get-VolatileJobDefinitions |
         Where-Object { $_.Key -eq $Key } | Select-Object -First 1
     if (-not $definition) { throw "不明な揮発性クエリです: $Key" }
-    return @(Get-CimInstances -ClassName $definition.ClassName `
-        -Property $definition.Property)
+    try {
+        $instances = @(Get-CimInstances -ClassName $definition.ClassName `
+            -Property $definition.Property)
+        $script:LastVolatile[$Key] = $instances
+        return $instances
+    } catch {
+        if ($script:LastVolatile.ContainsKey($Key)) {
+            Add-AgentWarning ("{0}カウンター取得失敗（前回値を表示）: {1}" -f
+                $Key, $_.Exception.Message)
+            return @($script:LastVolatile[$Key])
+        }
+        throw
+    }
 }
 
 function Get-NormalizedName {
@@ -2773,6 +2907,7 @@ function Get-MetricsJson {
     # which path produced this snapshot.
     $prefetched = Invoke-VolatileParallelFetch
     $collectionMode = $(if ($prefetched) { "parallel" } else { "serial" })
+    $script:SharedState.CollectionMode = $collectionMode
     $jobMs = @{}
     if ($prefetched) {
         foreach ($key in $prefetched.Keys) {
@@ -3003,6 +3138,7 @@ function Invoke-RefreshLoop {
             $state.LastDurationMs = [long]$watch.ElapsedMilliseconds
             $state.LastKey = [string]$job.Key
             $state.Completed = [int]$state.Completed + 1
+            $state.LastCompletedUtc = [DateTime]::UtcNow
         } finally {
             [System.Threading.Monitor]::Exit($state.SyncRoot)
         }
@@ -3013,37 +3149,80 @@ function Invoke-RefreshLoop {
 }
 
 function Invoke-CollectorLoop {
-    # Background collection loop (runs in its own runspace). Publishes a
-    # finished JSON snapshot into the shared state every -IntervalMs
-    # (default 500ms); if one collection takes longer than the target
-    # period, the next starts immediately after it.
+    # Background collection loop (own runspace). Publishes a finished
+    # JSON snapshot every -IntervalMs; a longer collection simply
+    # delays the next cycle. Only the active generation may publish:
+    # if the watchdog abandoned this collector and started a new one,
+    # this loop exits instead of fighting it.
     try {
         [System.Threading.Thread]::CurrentThread.Priority =
             [System.Threading.ThreadPriority]::BelowNormal
     } catch { }
-    while (-not $script:SharedState.Stop) {
+    $myGeneration = $CollectorGeneration
+    while (-not $script:SharedState.Stop -and
+           [int]$script:SharedState.ActiveGeneration -eq $myGeneration) {
         $loopStart = Get-Date
+        $script:SharedState.CollectorHeartbeatUtc = [DateTime]::UtcNow
         try {
             $json = Get-MetricsJson
-            $script:SharedState.Json = $json
-            $script:SharedState.SnapshotUtc = [DateTime]::UtcNow
-            $script:SharedState.Ready = $true
-            $script:SharedState.Error = $null
-            $script:SharedState.ConsecutiveErrors = 0
+            if (-not $script:SharedState.Ready -and
+                $script:RefreshState.Available) {
+                # First snapshot warmup (v1.6.1): the pass above only
+                # enqueued the async producers, so its snapshot has
+                # null disk-static / processes / sensors and the UI
+                # shows 状態不明 everywhere. Wait (max 5s) for the
+                # key producers, then collect once more and publish
+                # that instead. /api/metrics keeps answering 503
+                # warming_up meanwhile, which the UI already handles.
+                $warmupKeys = @("system", "disk-static",
+                    "processes", "lhm-sensors")
+                $warmupDeadline = [DateTime]::UtcNow.AddSeconds(5)
+                while ([DateTime]::UtcNow -lt $warmupDeadline -and
+                       -not $script:SharedState.Stop -and
+                       [int]$script:SharedState.ActiveGeneration -eq
+                           $myGeneration) {
+                    $missing = @($warmupKeys | Where-Object {
+                        -not $script:RefreshState.Cache.ContainsKey($_) })
+                    if ($missing.Count -eq 0) { break }
+                    Start-Sleep -Milliseconds 100
+                }
+                if ([int]$script:SharedState.ActiveGeneration -eq
+                        $myGeneration -and
+                    -not $script:SharedState.Stop) {
+                    $json = Get-MetricsJson
+                }
+            }
+            if ([int]$script:SharedState.ActiveGeneration -eq
+                    $myGeneration) {
+                $script:SharedState.Json = $json
+                $script:SharedState.SnapshotUtc = [DateTime]::UtcNow
+                $script:SharedState.LastCollectionUtc =
+                    [DateTime]::UtcNow
+                $script:SharedState.CollectorHeartbeatUtc =
+                    [DateTime]::UtcNow
+                $script:SharedState.Ready = $true
+                $script:SharedState.Error = $null
+                $script:SharedState.ConsecutiveErrors = 0
+            }
         } catch {
-            # Keep serving the previous snapshot; record why it is stale.
-            $script:SharedState.Error = $_.Exception.Message
-            $script:SharedState.ConsecutiveErrors =
-                [int]$script:SharedState.ConsecutiveErrors + 1
+            if ([int]$script:SharedState.ActiveGeneration -eq
+                    $myGeneration) {
+                # Keep serving the previous snapshot; record why stale.
+                $script:SharedState.Error = $_.Exception.Message
+                $script:SharedState.ConsecutiveErrors =
+                    [int]$script:SharedState.ConsecutiveErrors + 1
+            }
         }
         $elapsedMs = ((Get-Date) - $loopStart).TotalMilliseconds
         $sleepMs = $script:IntervalMs - $elapsedMs
-        # On error, back off to at least 1 second between attempts.
-        if ($script:SharedState.Error) { $sleepMs = [Math]::Max($sleepMs, 1000) }
+        if ($script:SharedState.Error) {
+            $sleepMs = [Math]::Max($sleepMs, 1000)
+        }
         if ($sleepMs -lt 0) { $sleepMs = 0 }
-        # Sleep in short slices so shutdown is noticed promptly.
         $slept = 0
-        while ($slept -lt $sleepMs -and -not $script:SharedState.Stop) {
+        while ($slept -lt $sleepMs -and -not $script:SharedState.Stop -and
+               [int]$script:SharedState.ActiveGeneration -eq
+                   $myGeneration) {
             $slice = [Math]::Min(50, $sleepMs - $slept)
             Start-Sleep -Milliseconds $slice
             $slept += $slice
@@ -3203,6 +3382,75 @@ function Test-RefresherAlive {
     # (throttled); queued/pending jobs are dropped so they re-enqueue
     # cleanly against the new worker.
     if (-not $script:RefreshState.Available) { return }
+    # Hung-worker watchdog (v1.6.1): workers can report "Running"
+    # forever inside a stuck producer. If jobs have been pending
+    # 60s+ with no completion at all in 60s, abandon both workers
+    # (never Stop()/Close() them synchronously -- that can block on
+    # the same stuck call) and start fresh ones.
+    $pendingOldestSec = $null
+    foreach ($enqueuedUtc in @($script:RefreshState.Pending.Values)) {
+        $ageSec = ([DateTime]::UtcNow -
+            [DateTime]$enqueuedUtc).TotalSeconds
+        if ($null -eq $pendingOldestSec -or $ageSec -gt $pendingOldestSec) {
+            $pendingOldestSec = $ageSec
+        }
+    }
+    $lastCompletedAgeSec = $null
+    if ($script:RefreshState.LastCompletedUtc) {
+        $lastCompletedAgeSec = ([DateTime]::UtcNow -
+            [DateTime]$script:RefreshState.LastCompletedUtc).TotalSeconds
+    }
+    $sinceWorkerRestartSec = 999999
+    if ($script:RefreshState.LastWorkerRestartUtc) {
+        $sinceWorkerRestartSec = ([DateTime]::UtcNow -
+            [DateTime]$script:RefreshState.LastWorkerRestartUtc).TotalSeconds
+    }
+    if ($null -ne $pendingOldestSec -and $pendingOldestSec -gt 60 -and
+        ($null -eq $lastCompletedAgeSec -or
+         $lastCompletedAgeSec -gt 60) -and
+        $sinceWorkerRestartSec -gt 30 -and
+        $script:RefresherWorkers.Count -gt 0) {
+        $script:RefreshState.WorkerRestarts =
+            [int]$script:RefreshState.WorkerRestarts + 1
+        $script:RefreshState.LastWorkerRestartUtc = [DateTime]::UtcNow
+        Write-Host ("[watchdog] 背景リフレッシュが60秒以上完了して" +
+            "いないため、ワーカーを放棄して再起動します" +
+            "（$($script:RefreshState.WorkerRestarts)回目）。") `
+            -ForegroundColor Yellow
+        foreach ($entry in @($script:RefresherWorkers.ToArray())) {
+            try {
+                [void]$entry.PowerShell.BeginStop($null, $null)
+            } catch { }
+        }
+        $script:RefresherWorkers.Clear()
+        [System.Threading.Monitor]::Enter(
+            $script:RefreshState.Pending.SyncRoot)
+        try {
+            $script:RefreshState.Pending.Clear()
+            [System.Threading.Monitor]::Enter(
+                $script:RefreshState.Queue.SyncRoot)
+            try { $script:RefreshState.Queue.Clear() }
+            finally {
+                [System.Threading.Monitor]::Exit(
+                    $script:RefreshState.Queue.SyncRoot)
+            }
+        } finally {
+            [System.Threading.Monitor]::Exit(
+                $script:RefreshState.Pending.SyncRoot)
+        }
+        try {
+            for ($i = 0; $i -lt 2; $i++) {
+                [void]$script:RefresherWorkers.Add(
+                    (Start-RefresherWorker))
+            }
+            $script:RefresherLastStart = Get-Date
+        } catch {
+            if ($script:RefresherWorkers.Count -eq 0) {
+                $script:RefreshState.Available = $false
+            }
+        }
+        return
+    }
     $dead = @()
     foreach ($entry in @($script:RefresherWorkers.ToArray())) {
         $state = $entry.PowerShell.InvocationStateInfo.State
@@ -3243,12 +3491,11 @@ function Test-RefresherAlive {
 }
 
 function Stop-Refresher {
+    # BeginStop only: a synchronous Stop()/Close() could block
+    # shutdown forever on a stuck producer (v1.6.1).
     $script:RefreshState.Stop = $true
     foreach ($entry in @($script:RefresherWorkers.ToArray())) {
-        try { $entry.PowerShell.Stop() } catch { }
-        try { $entry.PowerShell.Dispose() } catch { }
-        try { $entry.Runspace.Close() } catch { }
-        try { $entry.Runspace.Dispose() } catch { }
+        try { [void]$entry.PowerShell.BeginStop($null, $null) } catch { }
     }
     $script:RefresherWorkers.Clear()
 }
@@ -3274,10 +3521,12 @@ function Start-Collector {
             "CollectorSharedState", $script:SharedState)
         $worker = [powershell]::Create()
         $worker.Runspace = $runspace
+        $generation = [int]$script:SharedState.ActiveGeneration + 1
+        $script:SharedState.ActiveGeneration = $generation
         $escapedPath = $PSCommandPath -replace "'", "''"
         [void]$worker.AddScript(
             "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; " +
-            "& '$escapedPath' -Port $Port -IntervalMs $script:IntervalMs -CollectorWorker")
+            "& '$escapedPath' -Port $Port -IntervalMs $script:IntervalMs -CollectorWorker -CollectorGeneration $generation")
         $script:CollectorRunspace = $runspace
         $script:CollectorPowerShell = $worker
         $script:CollectorAsync = $worker.BeginInvoke()
@@ -3297,6 +3546,63 @@ function Test-CollectorAlive {
     # restart it (throttled) while the previous snapshot keeps serving.
     if (-not $script:CollectorAvailable) { return }
     if (-not $script:CollectorPowerShell) { return }
+    # Stale-snapshot watchdog (v1.6.1): a collector stuck inside a
+    # native WMI call still reports "Running", so liveness alone
+    # cannot detect the v1.6.0 freeze. If the snapshot has not
+    # updated for 10s (15s before the first one, to allow warmup),
+    # abandon this collector -- BeginStop requested, never awaited,
+    # no Stop()/Close()/Dispose() that could block on the stuck
+    # call -- force serial collection, and start a new generation.
+    # The abandoned collector can no longer publish (generation
+    # check), so a late wake-up cannot overwrite fresh data.
+    $staleSec = $null
+    $staleLimitSec = 10
+    if ($script:SharedState.Ready -and $script:SharedState.SnapshotUtc) {
+        $staleSec = ([DateTime]::UtcNow -
+            [DateTime]$script:SharedState.SnapshotUtc).TotalSeconds
+    } else {
+        $staleLimitSec = 15
+        $staleSec = ((Get-Date) -
+            $script:CollectorLastStart).TotalSeconds
+    }
+    if ($null -ne $staleSec -and $staleSec -le $staleLimitSec) {
+        $script:SharedState.ConsecutiveWatchdogRestarts = 0
+    } elseif ($null -ne $staleSec) {
+        $consecutive =
+            [int]$script:SharedState.ConsecutiveWatchdogRestarts
+        $throttleSec = [Math]::Min(60,
+            10 * [Math]::Pow(2, [Math]::Max(0, $consecutive - 1)))
+        $sinceRestartSec = 999999
+        if ($script:SharedState.LastWatchdogRestartUtc) {
+            $sinceRestartSec = ([DateTime]::UtcNow -
+                [DateTime]$script:SharedState.LastWatchdogRestartUtc
+                ).TotalSeconds
+        }
+        if ($sinceRestartSec -ge $throttleSec) {
+            $script:SharedState.WatchdogRestarts =
+                [int]$script:SharedState.WatchdogRestarts + 1
+            $script:SharedState.ConsecutiveWatchdogRestarts =
+                $consecutive + 1
+            $script:SharedState.LastWatchdogRestartUtc =
+                [DateTime]::UtcNow
+            $script:SharedState.ForceSerial = $true
+            $script:SharedState.Error =
+                "収集が約$([Math]::Round($staleSec))秒停止したため" +
+                "コレクターを再起動しました（直列取得に切替）。"
+            Write-Host ("[watchdog] スナップショットが約" +
+                "$([Math]::Round($staleSec))秒更新されていません。" +
+                "コレクターを放棄して再起動します" +
+                "（$($script:SharedState.WatchdogRestarts)回目、" +
+                "直列取得に切替）。") -ForegroundColor Yellow
+            try {
+                [void]$script:CollectorPowerShell.BeginStop($null, $null)
+            } catch { }
+            $script:CollectorPowerShell = $null
+            $script:CollectorRunspace = $null
+            Start-Collector
+            return
+        }
+    }
     $state = $script:CollectorPowerShell.InvocationStateInfo.State
     if ($state -eq "Running" -or $state -eq "NotStarted") { return }
     if (((Get-Date) - $script:CollectorLastStart).TotalSeconds -lt 10) { return }
@@ -3333,14 +3639,12 @@ function Test-CollectorAlive {
 }
 
 function Stop-Collector {
+    # BeginStop only, same reason as Stop-Refresher.
     $script:SharedState.Stop = $true
     if ($script:CollectorPowerShell) {
-        try { $script:CollectorPowerShell.Stop() } catch { }
-        try { $script:CollectorPowerShell.Dispose() } catch { }
-    }
-    if ($script:CollectorRunspace) {
-        try { $script:CollectorRunspace.Close() } catch { }
-        try { $script:CollectorRunspace.Dispose() } catch { }
+        try {
+            [void]$script:CollectorPowerShell.BeginStop($null, $null)
+        } catch { }
     }
 }
 
@@ -3368,7 +3672,14 @@ try {
     while ($listener.IsListening) {
         $context = $null
         try {
-            $context = $listener.GetContext()
+            # Wait for a request in 1s slices so the watchdogs run
+            # even when no client is polling (v1.6.1).
+            $asyncContext = $listener.BeginGetContext($null, $null)
+            while (-not $asyncContext.AsyncWaitHandle.WaitOne(1000)) {
+                Test-CollectorAlive
+                Test-RefresherAlive
+            }
+            $context = $listener.EndGetContext($asyncContext)
         } catch {
             break
         }
@@ -3461,6 +3772,26 @@ try {
                     }
                 }
                 "/api/health" {
+                    Test-CollectorAlive
+                    Test-RefresherAlive
+                    $heartbeatAgeMs = $null
+                    if ($script:SharedState.CollectorHeartbeatUtc) {
+                        $heartbeatAgeMs = [long][Math]::Max(0,
+                            ([DateTime]::UtcNow -
+                             [DateTime]$script:SharedState.CollectorHeartbeatUtc
+                            ).TotalMilliseconds)
+                    }
+                    $asyncCompletedAgeMs = $null
+                    if ($script:RefreshState.LastCompletedUtc) {
+                        $asyncCompletedAgeMs = [long][Math]::Max(0,
+                            ([DateTime]::UtcNow -
+                             [DateTime]$script:RefreshState.LastCompletedUtc
+                            ).TotalMilliseconds)
+                    }
+                    $collectorState = $null
+                    if ($script:CollectorPowerShell) {
+                        $collectorState = [string]$script:CollectorPowerShell.InvocationStateInfo.State
+                    }
                     $body = [ordered]@{
                         status    = "ok"
                         version   = $AgentVersion
@@ -3475,6 +3806,18 @@ try {
                         asyncPendingCount = $script:RefreshState.Pending.Count
                         asyncLastRefreshMs = $script:RefreshState.LastDurationMs
                         asyncLastRefreshKey = $script:RefreshState.LastKey
+                        collectorState = $collectorState
+                        collectorAvailable = [bool]$script:CollectorAvailable
+                        collectorGeneration = [int]$script:SharedState.ActiveGeneration
+                        collectorHeartbeatAgeMs = $heartbeatAgeMs
+                        lastCollectionUtc = $(if ($script:SharedState.LastCollectionUtc) { ([DateTime]$script:SharedState.LastCollectionUtc).ToString("o") } else { $null })
+                        collectionMode = $script:SharedState.CollectionMode
+                        poolState = $script:SharedState.PoolState
+                        forceSerial = [bool]$script:SharedState.ForceSerial
+                        watchdogRestarts = [int]$script:SharedState.WatchdogRestarts
+                        consecutiveWatchdogRestarts = [int]$script:SharedState.ConsecutiveWatchdogRestarts
+                        refresherWorkerRestarts = [int]$script:RefreshState.WorkerRestarts
+                        asyncLastCompletedAgeMs = $asyncCompletedAgeMs
                     } | ConvertTo-Json -Depth 4 -Compress
                     Send-Response -Context $context -StatusCode 200 `
                         -ContentType "application/json; charset=utf-8" `

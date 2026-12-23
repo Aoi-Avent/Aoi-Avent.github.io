@@ -1727,7 +1727,27 @@ async function pollMonitor(force) {
       res = await fetch(monitorUrl, { cache: "no-store", signal: ctrl.signal });
     } finally { clearTimeout(timer); }
     if (!res.ok) throw new Error("HTTP " + res.status);
-    monitorData = await res.json();
+    const fresh = await res.json();
+    /* エージェント再起動直後など、詳細項目が未取得(null/空)のスナップショットで
+       表示済みの詳細を空白化しない。前回値を引き継ぐ。 */
+    if (monitorData && fresh) {
+      if (!fresh.sensors && monitorData.sensors) fresh.sensors = monitorData.sensors;
+      if ((!fresh.processes || !fresh.processes.length) && monitorData.processes && monitorData.processes.length)
+        fresh.processes = monitorData.processes;
+      if ((!fresh.topMemoryProcesses || !fresh.topMemoryProcesses.length) && monitorData.topMemoryProcesses && monitorData.topMemoryProcesses.length)
+        fresh.topMemoryProcesses = monitorData.topMemoryProcesses;
+      if (Array.isArray(fresh.disks) && Array.isArray(monitorData.disks)) {
+        const prevByLetter = {};
+        monitorData.disks.forEach(d => { (d.letters || []).forEach(l => { prevByLetter[l] = d; }); });
+        const staticKeys = ["model","mediaType","busType","healthStatus","operationalStatus","totalBytes","freeBytes","usedBytes","filesystem","label","firmware","serialMasked","temperatureC","wearPercent","powerOnHours","readErrors","writeErrors","smart","partitionStyle","spindleRpm"];
+        fresh.disks.forEach(d => {
+          const prev = (d.letters || []).map(l => prevByLetter[l]).find(Boolean);
+          if (!prev) return;
+          staticKeys.forEach(k => { if (d[k] == null && prev[k] != null) d[k] = prev[k]; });
+        });
+      }
+    }
+    monitorData = fresh;
     if (monitorDemo !== demoAtStart) return;
     const wasOffline = !monitorOnline;
     monitorOnline = true;
