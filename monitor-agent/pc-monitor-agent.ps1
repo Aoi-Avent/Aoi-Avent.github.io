@@ -9,16 +9,24 @@
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\pc-monitor-agent.ps1
   powershell -ExecutionPolicy Bypass -File .\pc-monitor-agent.ps1 -Port 18080
+  powershell -ExecutionPolicy Bypass -File .\pc-monitor-agent.ps1 -IntervalMs 250
 #>
 param(
     [int]$Port = 17321,
+    # Target period of the background collection loop in milliseconds.
+    # Smaller = fresher snapshots, but the agent itself uses more CPU.
+    # Clamped to 100..10000 below.
+    [int]$IntervalMs = 500,
     # Internal: set when this script is re-invoked inside the background
     # collector runspace. Not meant to be used directly.
     [switch]$CollectorWorker
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.2.0"
+$AgentVersion = "1.3.0"
+if ($IntervalMs -lt 100) { $IntervalMs = 100 }
+if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
+$script:IntervalMs = $IntervalMs
 $script:StartedAtDate = Get-Date
 $script:StartedAt = $script:StartedAtDate.ToString("o")
 $script:Warnings = New-Object System.Collections.ArrayList
@@ -736,7 +744,7 @@ function Get-VideoControllers {
 }
 
 function Get-GpuMetrics {
-    return Get-CachedValue -Key "gpu" -Seconds 2.5 -Producer {
+    return Get-CachedValue -Key "gpu" -Seconds 1 -Producer {
         $gpus = New-Object System.Collections.ArrayList
         $controllers = Get-VideoControllers
         $controllerNames = @()
@@ -1149,7 +1157,7 @@ function Get-NetworkMetrics {
         }
     }
 
-    $tcpResult = Get-CachedValue -Key "tcp-connections" -Seconds 5 -Producer {
+    $tcpResult = Get-CachedValue -Key "tcp-connections" -Seconds 2 -Producer {
         $established = $null
         $listening = $null
         try {
@@ -1638,7 +1646,7 @@ function Get-DiskMetrics {
 # ------------------------------------------------------- processes / battery
 
 function Get-ProcessMetrics {
-    return Get-CachedValue -Key "processes" -Seconds 4 -Producer {
+    return Get-CachedValue -Key "processes" -Seconds 2 -Producer {
         $rows = New-Object System.Collections.ArrayList
         $handles = $null
         try {
@@ -1837,7 +1845,7 @@ function Add-LhmSensorItems {
 function Get-SensorMetrics {
     # Optional LibreHardwareMonitor integration (its built-in web server).
     # Unreachable means sensors: null and no warning.
-    $result = Get-CachedValue -Key "lhm-sensors" -Seconds 5 -Producer {
+    $result = Get-CachedValue -Key "lhm-sensors" -Seconds 2 -Producer {
         $sensors = $null
         try {
             $request = [System.Net.HttpWebRequest]::Create(
@@ -1991,6 +1999,7 @@ function Get-MetricsJson {
         agent     = [ordered]@{
             version      = $AgentVersion
             port         = $Port
+            intervalMs   = $script:IntervalMs
             startedAt    = $script:StartedAt
             collectionMs = [long]$stopwatch.ElapsedMilliseconds
             # Placeholder replaced by the HTTP handler with the real age
@@ -2006,8 +2015,9 @@ function Get-MetricsJson {
 
 function Invoke-CollectorLoop {
     # Background collection loop (runs in its own runspace). Publishes a
-    # finished JSON snapshot into the shared state roughly once a second;
-    # if one collection takes longer, the next starts right after it.
+    # finished JSON snapshot into the shared state every -IntervalMs
+    # (default 500ms); if one collection takes longer than the target
+    # period, the next starts immediately after it.
     try {
         [System.Threading.Thread]::CurrentThread.Priority =
             [System.Threading.ThreadPriority]::BelowNormal
@@ -2028,13 +2038,14 @@ function Invoke-CollectorLoop {
                 [int]$script:SharedState.ConsecutiveErrors + 1
         }
         $elapsedMs = ((Get-Date) - $loopStart).TotalMilliseconds
-        $sleepMs = 1000 - $elapsedMs
+        $sleepMs = $script:IntervalMs - $elapsedMs
+        # On error, back off to at least 1 second between attempts.
         if ($script:SharedState.Error) { $sleepMs = [Math]::Max($sleepMs, 1000) }
-        if ($sleepMs -lt 100) { $sleepMs = 100 }
+        if ($sleepMs -lt 0) { $sleepMs = 0 }
         # Sleep in short slices so shutdown is noticed promptly.
         $slept = 0
         while ($slept -lt $sleepMs -and -not $script:SharedState.Stop) {
-            $slice = [Math]::Min(200, $sleepMs - $slept)
+            $slice = [Math]::Min(50, $sleepMs - $slept)
             Start-Sleep -Milliseconds $slice
             $slept += $slice
         }
@@ -2114,7 +2125,7 @@ code { background: #eee; padding: 0.1em 0.4em; border-radius: 4px; }
 <li>稼働時間: 約 $uptimeMinutes 分</li>
 <li>メトリクスAPI: <code>/api/metrics</code></li>
 <li>ヘルスチェック: <code>/api/health</code></li>
-<li>収集方式: 背景収集（応答は最新スナップショットを即返します）</li>
+<li>収集方式: 背景収集（$($script:IntervalMs)ms周期、応答は最新スナップショットを即返します）</li>
 </ul>
 <p><a href="https://aoi-avent.github.io/">スタートページを開く</a>（PCモニターはそちらで表示します）</p>
 </body>
@@ -2168,7 +2179,7 @@ function Start-Collector {
         $escapedPath = $PSCommandPath -replace "'", "''"
         [void]$worker.AddScript(
             "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; " +
-            "& '$escapedPath' -Port $Port -CollectorWorker")
+            "& '$escapedPath' -Port $Port -IntervalMs $script:IntervalMs -CollectorWorker")
         $script:CollectorRunspace = $runspace
         $script:CollectorPowerShell = $worker
         $script:CollectorAsync = $worker.BeginInvoke()
@@ -2249,6 +2260,7 @@ try {
 
 Write-Host "Aoi PC Monitor Agent v$AgentVersion" -ForegroundColor Cyan
 Write-Host "  http://127.0.0.1:$Port/  (127.0.0.1のみ、読み取り専用)"
+Write-Host "  収集間隔: $($script:IntervalMs)ms（-IntervalMs で変更可）"
 Write-Host "  スタートページ https://aoi-avent.github.io/ のPCモニターから接続できます。"
 Write-Host "  終了するには Ctrl+C を押してください。"
 Start-Collector
@@ -2353,6 +2365,7 @@ try {
                         status    = "ok"
                         version   = $AgentVersion
                         port      = $Port
+                        intervalMs = $script:IntervalMs
                         startedAt = $script:StartedAt
                         uptimeSec = [long][Math]::Max(0, ((Get-Date) - $script:StartedAtDate).TotalSeconds)
                         timestamp = (Get-Date).ToString("o")

@@ -10,7 +10,8 @@
 #>
 param(
     [switch]$Uninstall,
-    [int]$Port = 17321
+    [int]$Port = 17321,
+    [int]$IntervalMs = 500
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,7 +42,7 @@ if (-not (Test-Path -LiteralPath $AgentPath)) {
 }
 
 $userId = "$env:USERDOMAIN\$env:USERNAME"
-$arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$AgentPath`" -Port $Port"
+$arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$AgentPath`" -Port $Port -IntervalMs $IntervalMs"
 $action = New-ScheduledTaskAction -Execute "powershell.exe" `
     -Argument $arguments -WorkingDirectory $ScriptDir
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
