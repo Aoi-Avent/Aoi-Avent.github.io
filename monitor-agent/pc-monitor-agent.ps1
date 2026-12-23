@@ -57,7 +57,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.8.2"
+$AgentVersion = "1.8.3"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -132,6 +132,17 @@ if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
         ProducerStats     = [hashtable]::Synchronized(@{})
         FastExcludedCounters = [hashtable]::Synchronized(@{})
         FastHangCounts    = [hashtable]::Synchronized(@{})
+        # v1.8.3: JSON serialization timing/size, fast-path
+        # resolution caches shared across reader restarts (so a
+        # restart never re-enumerates the whole category
+        # catalog), and the last fast-reader restart reason.
+        CollectorJsonMs   = $null
+        CollectorJsonMaxMs = $null
+        SnapshotBytes     = $null
+        FastCatalogCache  = $null
+        FastCatalogCacheUtc = $null
+        FastResolvedCache = [hashtable]::Synchronized(@{})
+        FastReaderLastRestartReason = $null
     })
 }
 # Stale-while-revalidate refresh state, shared between the HTTP process,
@@ -198,7 +209,12 @@ foreach ($pair in @(
     @("CollectorPublishCount", 0),
     @("ProducerStats", [hashtable]::Synchronized(@{})),
     @("FastExcludedCounters", [hashtable]::Synchronized(@{})),
-    @("FastHangCounts", [hashtable]::Synchronized(@{})))) {
+    @("FastHangCounts", [hashtable]::Synchronized(@{})),
+    @("CollectorJsonMs", $null), @("CollectorJsonMaxMs", $null),
+    @("SnapshotBytes", $null), @("FastCatalogCache", $null),
+    @("FastCatalogCacheUtc", $null),
+    @("FastResolvedCache", [hashtable]::Synchronized(@{})),
+    @("FastReaderLastRestartReason", $null))) {
     if (-not $script:SharedState.ContainsKey($pair[0])) {
         $script:SharedState[$pair[0]] = $pair[1]
     }
@@ -291,6 +307,153 @@ public static class AoiMonitorNative {
             }
         }
         return hits.ToArray();
+    }
+    // v1.8.3: fast JSON serialization for the metrics
+    // snapshot. ConvertTo-Json in PS 5.1 took seconds (41s
+    // under contention on the real PC) for this payload;
+    // this walks plain hashtables/arrays/primitives in
+    // native code. PSObject wrappers are unwrapped by
+    // reflection so producer values cannot blow it up.
+    public static string SerializeJson(object value) {
+        StringBuilder sb = new StringBuilder(65536);
+        WriteJsonValue(sb, value, 0);
+        return sb.ToString();
+    }
+    static void WriteJsonValue(StringBuilder sb, object v,
+            int depth) {
+        if (v == null || depth > 12) { sb.Append("null"); return; }
+        string str = v as string;
+        if (str != null) { WriteJsonStringSb(sb, str); return; }
+        if (v is bool) {
+            sb.Append((bool)v ? "true" : "false"); return;
+        }
+        if (v is DateTime) {
+            WriteJsonStringSb(sb,
+                ((DateTime)v).ToString("o")); return;
+        }
+        System.Collections.IDictionary dict =
+            v as System.Collections.IDictionary;
+        if (dict != null) {
+            sb.Append('{');
+            bool first = true;
+            foreach (System.Collections.DictionaryEntry e
+                    in dict) {
+                if (!first) sb.Append(',');
+                first = false;
+                WriteJsonStringSb(sb,
+                    e.Key == null ? "" : e.Key.ToString());
+                sb.Append(':');
+                WriteJsonValue(sb, e.Value, depth + 1);
+            }
+            sb.Append('}');
+            return;
+        }
+        System.Collections.IEnumerable seq =
+            v as System.Collections.IEnumerable;
+        if (seq != null) {
+            sb.Append('[');
+            bool first = true;
+            foreach (object item in seq) {
+                if (!first) sb.Append(',');
+                first = false;
+                WriteJsonValue(sb, item, depth + 1);
+            }
+            sb.Append(']');
+            return;
+        }
+        if (v is char) {
+            WriteJsonStringSb(sb, v.ToString()); return;
+        }
+        Type t = v.GetType();
+        if (t.IsEnum) {
+            sb.Append(Convert.ToInt64(v).ToString(
+                System.Globalization.CultureInfo
+                    .InvariantCulture));
+            return;
+        }
+        if (t.IsPrimitive || v is decimal) {
+            double d = Convert.ToDouble(v);
+            if (double.IsNaN(d) || double.IsInfinity(d)) {
+                sb.Append("null");
+            } else if (v is float || v is double ||
+                    v is decimal) {
+                sb.Append(d.ToString("R",
+                    System.Globalization.CultureInfo
+                        .InvariantCulture));
+            } else {
+                sb.Append(Convert.ToInt64(v).ToString(
+                    System.Globalization.CultureInfo
+                        .InvariantCulture));
+            }
+            return;
+        }
+        // PSObject / PSCustomObject: serialize its note
+        // properties; anything else becomes its string form.
+        try {
+            System.Reflection.PropertyInfo baseProp =
+                t.GetProperty("BaseObject");
+            if (baseProp != null) {
+                object baseObj = baseProp.GetValue(v, null);
+                if (baseObj != null && baseObj != v &&
+                        baseObj.GetType().FullName !=
+                          "System.Management.Automation.PSCustomObject") {
+                    WriteJsonValue(sb, baseObj, depth + 1);
+                    return;
+                }
+            }
+            System.Reflection.PropertyInfo propsProp =
+                t.GetProperty("Properties");
+            if (propsProp != null) {
+                System.Collections.IEnumerable props =
+                    propsProp.GetValue(v, null) as
+                    System.Collections.IEnumerable;
+                if (props != null) {
+                    sb.Append('{');
+                    bool first = true;
+                    foreach (object prop in props) {
+                        Type pt = prop.GetType();
+                        object name = pt.GetProperty("Name")
+                            .GetValue(prop, null);
+                        object val = null;
+                        try {
+                            val = pt.GetProperty("Value")
+                                .GetValue(prop, null);
+                        } catch { }
+                        if (!first) sb.Append(',');
+                        first = false;
+                        WriteJsonStringSb(sb,
+                            name == null ? "" :
+                            name.ToString());
+                        sb.Append(':');
+                        WriteJsonValue(sb, val, depth + 1);
+                    }
+                    sb.Append('}');
+                    return;
+                }
+            }
+        } catch { }
+        WriteJsonStringSb(sb, v.ToString());
+    }
+    static void WriteJsonStringSb(StringBuilder sb, string s) {
+        sb.Append('"');
+        foreach (char c in s) {
+            switch (c) {
+                case '"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\f': sb.Append("\\f"); break;
+                default:
+                    if (c < 0x20) {
+                        sb.Append("\\u");
+                        sb.Append(((int)c).ToString("x4"));
+                    } else { sb.Append(c); }
+                    break;
+            }
+        }
+        sb.Append('"');
     }
     static void WriteJsonString(StreamWriter w, string s) {
         w.Write('"');
@@ -468,6 +631,23 @@ public static class AoiMonitorNative {
         $script:SharedState.NativeAvailable = $false
     }
     return [bool]$script:SharedState.NativeAvailable
+}
+
+function ConvertTo-FastJson {
+    # v1.8.3: native JSON serialization with ConvertTo-Json
+    # fallback. The metrics snapshot is plain
+    # hashtables/arrays/primitives by construction, which the
+    # native serializer walks in well under 100ms; the PS 5.1
+    # ConvertTo-Json needed seconds for the same payload and
+    # was where the collector spent 41s on the real PC
+    # (collectorPhase=json in the 2026-12-23 diagnostics).
+    param($Value)
+    try {
+        if (Initialize-NativeHelper) {
+            return [AoiMonitorNative]::SerializeJson($Value)
+        }
+    } catch { }
+    return ($Value | ConvertTo-Json -Depth 8 -Compress)
 }
 
 # ---------------------------------------------------------------- helpers
@@ -1105,6 +1285,23 @@ function Get-FastCategoryCatalog {
             $script:FastCategoryCatalogUtc).TotalMinutes -lt 5) {
         return $script:FastCategoryCatalog
     }
+    # v1.8.3: reuse the catalog a previous reader generation
+    # built. Enumerating every category is the expensive part
+    # of resolution; losing it on every watchdog restart made
+    # restarts self-perpetuating under contention.
+    try {
+        if ($script:SharedState.FastCatalogCache -and
+            $script:SharedState.FastCatalogCacheUtc -and
+            ([DateTime]::UtcNow -
+                [DateTime]$script:SharedState.FastCatalogCacheUtc
+            ).TotalMinutes -lt 30) {
+            $script:FastCategoryCatalog =
+                $script:SharedState.FastCatalogCache
+            $script:FastCategoryCatalogUtc =
+                [DateTime]$script:SharedState.FastCatalogCacheUtc
+            return $script:FastCategoryCatalog
+        }
+    } catch { }
     $entries = New-Object System.Collections.ArrayList
     foreach ($category in
             @([System.Diagnostics.PerformanceCounterCategory]::GetCategories())) {
@@ -1140,6 +1337,12 @@ function Get-FastCategoryCatalog {
     }
     $script:FastCategoryCatalog = @($entries.ToArray())
     $script:FastCategoryCatalogUtc = [DateTime]::UtcNow
+    try {
+        $script:SharedState.FastCatalogCache =
+            $script:FastCategoryCatalog
+        $script:SharedState.FastCatalogCacheUtc =
+            $script:FastCategoryCatalogUtc
+    } catch { }
     return $script:FastCategoryCatalog
 }
 
@@ -1377,6 +1580,17 @@ function Set-FastDetail {
         $Matched,
         $Missing
     )
+    # v1.8.3: called on every successful read; identical
+    # repeats only churn shared state, so skip them.
+    if ($script:FastPathDetail.Contains($Key)) {
+        $existing = $script:FastPathDetail[$Key]
+        if ($existing.status -eq $Status -and
+            $existing.category -eq $Category -and
+            $existing.method -eq $Method -and
+            $existing.reason -eq $Reason) {
+            return
+        }
+    }
     $script:FastPathDetail[$Key] = [ordered]@{
         status   = $Status
         category = $Category
@@ -1543,6 +1757,19 @@ function Read-FastSection {
     }
     $state = $script:FastSections[$Key]
     if (-not $state.Resolved) {
+        # v1.8.3: a previous reader generation may already
+        # have resolved this section; reuse it instead of
+        # re-running (possibly catalog-wide) resolution.
+        try {
+            if ($script:SharedState.FastResolvedCache.ContainsKey(
+                    $Key)) {
+                $state.Resolved =
+                    $script:SharedState.FastResolvedCache[$Key]
+                $state.LastEnumerateUtc = [DateTime]::MinValue
+            }
+        } catch { }
+    }
+    if (-not $state.Resolved) {
         if ([DateTime]::UtcNow -lt $state.NextResolveUtc) {
             throw ("高速経路のカテゴリが未解決です: {0}（{1}）" -f
                 $Key, $state.ResolveReason)
@@ -1563,6 +1790,10 @@ function Read-FastSection {
         }
         $state.ResolveReason = $null
         $state.LastEnumerateUtc = [DateTime]::MinValue
+        try {
+            $script:SharedState.FastResolvedCache[$Key] =
+                $state.Resolved
+        } catch { }
     }
     if (([DateTime]::UtcNow - $state.LastEnumerateUtc).TotalSeconds -ge 30) {
         Set-FastBreadcrumb -Section $Key -Phase "sync-instances" `
@@ -2014,21 +2245,31 @@ function Invoke-FastReaderLoop {
     # just switched on, and a normal startup reaches fast mode
     # within a few cycles instead of a 60s serial penalty.
     try {
+        # v1.8.3: fast reader at AboveNormal (with collector).
         # v1.8.1: volatile producers run at Normal priority.
         # Scan/index jobs are Lowest + duty-cycled (see
         # Wait-HeavyJobTurn); when everything was BelowNormal,
         # the tight scan/index loops starved this reader and
         # the CIM workers for tens of seconds on the real PC.
         [System.Threading.Thread]::CurrentThread.Priority =
-            [System.Threading.ThreadPriority]::Normal
+            [System.Threading.ThreadPriority]::AboveNormal
     } catch { }
     $baseOrder = @("memory", "cpu", "system", "disk", "network")
     $cycleCount = 0
     $enabled = @{}
     $successCycles = @{}
-    foreach ($section in $order) {
+    foreach ($section in $baseOrder) {
         $enabled[$section] = $false
         $successCycles[$section] = 0
+        # v1.8.3: publish a pending state for every section
+        # up front, so health/UI never show only the sections
+        # the reader happened to reach before a restart.
+        if (-not $script:FastPathDetail.Contains($section)) {
+            Set-FastDetail -Key $section -Status "pending" `
+                -Category $null -Method $null `
+                -Reason "高速取得の解決待ち（CIM取得で代替中）" `
+                -Matched 0 -Missing @()
+        }
     }
     try {
     while (-not $script:SharedState.Stop -and
@@ -4728,13 +4969,17 @@ function Get-DiskMetrics {
         }
         if ($noTemp.Count -gt 0) {
             Add-AgentWarning (("温度・消耗度を取得できないディスクがあります（{0}）。" +
-                "StorageReliabilityCounterは管理者権限が必要な場合があり、" +
-                "smartctlでも取得できませんでした。") -f
+                "smartctlのアクセスが拒否されました（Error=5）。" +
+                "エージェントを管理者として実行すると取得できる" +
+                "可能性があります。") -f
                 (@($noTemp.ToArray()) -join "、"))
         }
         if ($tempOnly.Count -gt 0) {
             Add-AgentWarning (("消耗度を取得できないディスクがあります（{0}）。" +
-                "温度は取得できています。") -f
+                "温度はLibre Hardware Monitorで取得できています。" +
+                "smartctlのアクセスが拒否されました（Error=5）。" +
+                "エージェントを管理者として実行すると取得できる" +
+                "可能性があります。") -f
                 (@($tempOnly.ToArray()) -join "、"))
         }
     }
@@ -4991,6 +5236,14 @@ function Get-MetricsJson {
         if (-not $entry.status -and $entry.source) {
             $entry.status = $entry.source
         }
+        if (-not $entry.status) {
+            # v1.8.3: every section always reports a state,
+            # even before the fast reader first touches it.
+            $entry.status = "pending"
+            if (-not $entry.reason) {
+                $entry.reason = "高速取得の解決待ち（CIM取得で代替中）"
+            }
+        }
         $fastPathDetailMerged[$section] = $entry
     }
 
@@ -5077,6 +5330,7 @@ function Get-MetricsJson {
             # (v1.8.0 stopped the watch before it, hiding the
             # real collector cycle length).
             collectionMs = "__COLLECTION_MS__"
+            jsonMs = "__JSON_MS__"
             collectionBreakdown = $breakdown
             collectionMode = $collectionMode
             fastPath     = $script:FastPathMap
@@ -5101,10 +5355,27 @@ function Get-MetricsJson {
     }
 
     & $setPhase "json"
-    $json = $metrics | ConvertTo-Json -Depth 8 -Compress
+    # v1.8.3: native serialization (see ConvertTo-FastJson).
+    # PS 5.1 ConvertTo-Json was the 41s collector stall.
+    $jsonWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $json = ConvertTo-FastJson -Value $metrics
+    $jsonWatch.Stop()
+    $jsonMs = [long]$jsonWatch.ElapsedMilliseconds
+    try {
+        $script:SharedState.CollectorJsonMs = $jsonMs
+        if ($null -eq $script:SharedState.CollectorJsonMaxMs -or
+            $jsonMs -gt
+                [long]$script:SharedState.CollectorJsonMaxMs) {
+            $script:SharedState.CollectorJsonMaxMs = $jsonMs
+        }
+        $script:SharedState.SnapshotBytes =
+            [System.Text.Encoding]::UTF8.GetByteCount($json)
+    } catch { }
     $totalMs = [long]$stopwatch.ElapsedMilliseconds
     $json = $json.Replace('"collectionMs":"__COLLECTION_MS__"',
         '"collectionMs":' + [string]$totalMs)
+    $json = $json.Replace('"jsonMs":"__JSON_MS__"',
+        '"jsonMs":' + [string]$jsonMs)
     return $json
 }
 
@@ -5202,8 +5473,11 @@ function Invoke-CollectorLoop {
     # if the watchdog abandoned this collector and started a new one,
     # this loop exits instead of fighting it.
     try {
+        # v1.8.3: the collector outranks producers/heavy jobs;
+        # its cycle is assembly + JSON only and must not be
+        # starved by scan/index/WMI contention.
         [System.Threading.Thread]::CurrentThread.Priority =
-            [System.Threading.ThreadPriority]::Normal
+            [System.Threading.ThreadPriority]::AboveNormal
     } catch { }
     $myGeneration = $CollectorGeneration
     while (-not $script:SharedState.Stop -and
@@ -5363,6 +5637,7 @@ function Invoke-CimWorkerLoop {
     while (-not $script:SharedState.Stop -and
            [int]$script:SharedState.CimGeneration[$Section] -eq
                $CimGeneration) {
+      try {
         $loopStart = [DateTime]::UtcNow
         Set-CimStatus -Section $Section -InFlightSinceUtc $null `
             -LastFetchUtc $lastFetchUtc -ErrorMessage $null `
@@ -5548,6 +5823,24 @@ function Invoke-CimWorkerLoop {
             Start-Sleep -Milliseconds $slice
             $slept += $slice
         }
+      } catch {
+        # v1.8.3: never die silently. Record and keep looping;
+        # the heartbeat watchdog is the backstop.
+        $errorStreak++
+        try {
+            Set-CimStatus -Section $Section `
+                -InFlightSinceUtc $null `
+                -LastFetchUtc $lastFetchUtc `
+                -ErrorMessage $_.Exception.Message `
+                -ErrorStreak $errorStreak
+            Set-ProducerStat -Name ("cim:" + $Section) `
+                -ErrorMessage $_.Exception.Message
+            Write-Host ("[cim] {0} ワーカーで例外（継続します）: {1}" -f
+                $Section, $_.Exception.Message) `
+                -ForegroundColor Yellow
+        } catch { }
+        Start-Sleep -Milliseconds 1000
+      }
     }
 }
 
@@ -6259,6 +6552,12 @@ function Build-SearchIndex {
     $isDir = New-Object 'System.Collections.Generic.List[bool]' 
     $fileTotal = [long]0
     $dirTotal = [long]0
+    # v1.8.3: discovered directory ENTRIES (what the index
+    # actually holds), as opposed to $dirTotal = directories
+    # already popped/visited. Progress and count now use the
+    # same basis everywhere (v1.8.2 health showed 12371 vs
+    # 30393 for the same build).
+    $dirEntryTotal = [long]0
     $skipped = [long]0
     $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $dutyWatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -6319,6 +6618,7 @@ function Build-SearchIndex {
                         $sizes.Add([long]0)
                         $ticks.Add($sub.LastWriteTimeUtc.Ticks)
                         $isDir.Add($true)
+                        $dirEntryTotal++
                         $stack.Push($sub)
                     } catch {
                         $skipped++
@@ -6331,9 +6631,10 @@ function Build-SearchIndex {
                 $progressWatch.Restart()
                 $state.Progress = [ordered]@{
                     files       = $fileTotal
-                    dirs        = $dirTotal
+                    dirs        = $dirEntryTotal
                     currentPath = $dir.FullName
                 }
+                $state.Count = $fileTotal + $dirEntryTotal
                 $state.HeartbeatUtc = [DateTime]::UtcNow
                 # Publish a partial index about every 20s so
                 # search works while the full walk continues
@@ -7358,9 +7659,14 @@ function Test-FastReaderAlive {
     # is legitimately busy (e.g. resolving categories); only a
     # stale heartbeat with no breadcrumb counts as hung. The
     # v1.7.2 check restarted the reader in that busy state.
+    # v1.8.3: threshold raised 10s -> 20s. Under heavy
+    # contention the reader thread can be starved for >10s
+    # between cycles; restarting then (re-parse + re-resolve)
+    # made contention worse (16 restarts in 286s, no reason
+    # recorded). Resolution caches now survive restarts too.
     $heartbeatHung = (-not $hangSection -and -not $breadcrumb -and
-        $null -ne $heartbeatAgeSec -and $heartbeatAgeSec -gt 10 -and
-        ((Get-Date) - $script:FastReaderLastStart).TotalSeconds -gt 15)
+        $null -ne $heartbeatAgeSec -and $heartbeatAgeSec -gt 20 -and
+        ((Get-Date) - $script:FastReaderLastStart).TotalSeconds -gt 30)
     if (-not $hangSection -and -not $readerDead -and
         -not $heartbeatHung) {
         return
@@ -7450,20 +7756,43 @@ function Test-FastReaderAlive {
             $deadReason =
                 [string]$script:SharedState.FastReaderLastError.message
         }
-        if ($deadReason) {
-            $script:SharedState.FastReaderLastError = [ordered]@{
-                message = $deadReason
-                atUtc   = $now.ToString("o")
-            }
+        if (-not $deadReason) {
+            $deadReason = "リーダーの実行状態が終了しました" +
+                "（例外情報なし）"
         }
+        $script:SharedState.FastReaderLastError = [ordered]@{
+            message = $deadReason
+            atUtc   = $now.ToString("o")
+        }
+        $script:SharedState.FastReaderLastRestartReason =
+            "停止: " + $deadReason
         Write-Host ("[fastpath] 高速リーダーが停止していたため" +
             "約{0}秒後に再起動します。理由: {1}" -f $backoff,
-            $(if ($deadReason) { $deadReason } else { "不明" })) `
+            $deadReason) `
             -ForegroundColor Yellow
     } else {
+        # v1.8.3: heartbeat-hung restarts previously recorded
+        # no reason anywhere (lastError/lastFastHang stayed
+        # null through 16 restarts on the real PC).
+        $reasonText = ("ハートビートが約{0}秒途絶えました" +
+            "（ブレッドクラムなし）" -f
+            [Math]::Round($heartbeatAgeSec))
+        $script:SharedState.FastReaderLastError = [ordered]@{
+            message = $reasonText
+            atUtc   = $now.ToString("o")
+        }
+        $script:SharedState.FastReaderLastRestartReason =
+            $reasonText
         Write-Host ("[fastpath] 高速リーダーの応答がないため" +
-            "約{0}秒後に再起動します。" -f $backoff) `
+            "約{0}秒後に再起動します。理由: {1}" -f $backoff,
+            $reasonText) `
             -ForegroundColor Yellow
+    }
+    if ($hangSection) {
+        $script:SharedState.FastReaderLastRestartReason =
+            ("停止検知: {0} / {1} / {2}" -f $hangSection,
+                [string]$breadcrumb.Phase,
+                [string]$breadcrumb.Counter)
     }
     $script:SharedState.FastBreadcrumb = $null
     # Abandon now; the replacement starts after the backoff.
@@ -7600,6 +7929,19 @@ function Test-CimWorkersAlive {
                 [DateTime]$status.InFlightSinceUtc).TotalSeconds
         }
         $hung = ($null -ne $inFlightSec -and $inFlightSec -gt 8)
+        # v1.8.3: heartbeat watchdog. v1.8.2 only restarted on
+        # death or an in-flight query over 8s; a worker whose
+        # loop stopped advancing for any other reason (the
+        # real PC showed loops=1 after 286s with no error)
+        # was never recovered.
+        $heartbeatStale = $false
+        if (-not $hung -and $status -and $status.HeartbeatUtc -and
+            ($now - $entry.StartedUtc).TotalSeconds -gt 20 -and
+            ($now - [DateTime]$status.HeartbeatUtc
+            ).TotalSeconds -gt 12) {
+            $hung = $true
+            $heartbeatStale = $true
+        }
         if (-not $dead -and -not $hung) { continue }
         $backoff = Get-BackoffSeconds `
             -Consecutive $restart.Consecutive -CapSeconds 15
@@ -7607,11 +7949,21 @@ function Test-CimWorkersAlive {
         $restart.Pending = $true
         $restart.DueUtc = $now.AddSeconds($backoff)
         if ($hung) {
+            if ($heartbeatStale) {
+                Write-Host ("[cim] {0} ワーカーの応答が約{1}秒" +
+                    "ありません。放棄して約{2}秒後に再起動します。" +
+                    "その項目は前回値を表示中です。" -f $section,
+                    [Math]::Round(($now -
+                        [DateTime]$status.HeartbeatUtc
+                    ).TotalSeconds), $backoff) `
+                    -ForegroundColor Yellow
+            } else {
             Write-Host ("[cim] {0} のCIM取得が約{1}秒固まっている" +
                 "ため、ワーカーを放棄して約{2}秒後に再起動します。" +
                 "その項目は前回値を表示中です。" -f $section,
                 [Math]::Round($inFlightSec), $backoff) `
                 -ForegroundColor Yellow
+            }
         } else {
             $reason = $null
             try {
@@ -8270,6 +8622,48 @@ try {
                             lastError = $pEntry.LastError
                         }
                     }
+                    # v1.8.3: one search-status computation so
+                    # search.count and heavyJobs.searchCount
+                    # can never disagree again.
+                    $searchStatus = Get-SearchStatusObject
+                    # v1.8.3: fastPathDetail always lists all
+                    # five sections with a state, even ones
+                    # the reader has not reached yet.
+                    $fastDetailText = $script:SharedState.FastPathDetail
+                    try {
+                        $detailObj =
+                            $script:SharedState.FastDetailObject
+                        $detailParts = New-Object `
+                            System.Collections.ArrayList
+                        foreach ($secName in @("cpu", "memory",
+                                "network", "disk", "system")) {
+                            $secDetail = $null
+                            if ($detailObj -and
+                                $detailObj.Contains($secName)) {
+                                $secDetail = $detailObj[$secName]
+                            }
+                            if ($secDetail) {
+                                $secText = "{0}={1}" -f $secName,
+                                    $secDetail.status
+                                if ($secDetail.category) {
+                                    $secText +=
+                                        "($($secDetail.category))"
+                                }
+                                if ($secDetail.reason) {
+                                    $secText +=
+                                        ": $($secDetail.reason)"
+                                }
+                            } else {
+                                $secText = ("{0}=pending: " +
+                                    "高速取得の解決待ち" +
+                                    "（CIM取得で代替中）" -f
+                                    $secName)
+                            }
+                            [void]$detailParts.Add($secText)
+                        }
+                        $fastDetailText =
+                            (@($detailParts.ToArray()) -join "; ")
+                    } catch { }
                     $collectorState = $null
                     if ($script:CollectorPowerShell) {
                         $collectorState = [string]$script:CollectorPowerShell.InvocationStateInfo.State
@@ -8295,7 +8689,7 @@ try {
                         lastCollectionUtc = $(if ($script:SharedState.LastCollectionUtc) { ([DateTime]$script:SharedState.LastCollectionUtc).ToString("o") } else { $null })
                         collectionMode = $script:SharedState.CollectionMode
                         fastPath = $script:SharedState.FastPath
-                        fastPathDetail = $script:SharedState.FastPathDetail
+                        fastPathDetail = $fastDetailText
                         smartDiagnostics = $script:RefreshState.SmartDiagnostics
                         poolState = $script:SharedState.PoolState
                         forceSerial = [bool]$script:SharedState.ForceSerial
@@ -8338,12 +8732,12 @@ try {
                                     $cimEntry = $script:SharedState.CimStatus[$sectionName]
                                 }
                                 if ($cimEntry) {
-                                    "{0}: streak={1} lastFetchAgeMs={2} inFlightAgeMs={3} error={4}" -f $sectionName, $cimEntry.ErrorStreak, $(if ($cimEntry.LastFetchUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.LastFetchUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.InFlightSinceUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.InFlightSinceUtc).TotalMilliseconds) } else { "null" }), $cimEntry.Error
+                                    "{0}: streak={1} lastFetchAgeMs={2} inFlightAgeMs={3} heartbeatAgeMs={4} error={5}" -f $sectionName, $cimEntry.ErrorStreak, $(if ($cimEntry.LastFetchUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.LastFetchUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.InFlightSinceUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.InFlightSinceUtc).TotalMilliseconds) } else { "null" }), $(if ($cimEntry.HeartbeatUtc) { [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$cimEntry.HeartbeatUtc).TotalMilliseconds) } else { "null" }), $cimEntry.Error
                                 } else {
                                     "{0}: (未開始)" -f $sectionName
                                 }
                             }) -join "; ")
-                        search = Get-SearchStatusObject
+                        search = $searchStatus
                         diskMaps = $(@(
                             foreach ($driveLetter in @($script:SharedState.DiskMaps.Keys | Sort-Object)) {
                                 "{0}={1}" -f $driveLetter, $script:SharedState.DiskMaps[$driveLetter].State
@@ -8355,6 +8749,10 @@ try {
                         }
                         collectorCycleMs = $script:SharedState.CollectorCycleMs
                         collectorCycleMaxMs = $script:SharedState.CollectorCycleMaxMs
+                        collectorJsonMs = $script:SharedState.CollectorJsonMs
+                        collectorJsonMaxMs = $script:SharedState.CollectorJsonMaxMs
+                        snapshotBytes = $script:SharedState.SnapshotBytes
+                        fastReaderLastRestartReason = $script:SharedState.FastReaderLastRestartReason
                         collectorLastPublishAgeMs = Get-SnapshotAgeMs
                         collectorPublishCount = [long]$script:SharedState.CollectorPublishCount
                         collectorPhase = $(if ($script:SharedState.CollectorPhase) {
@@ -8374,7 +8772,7 @@ try {
                                     "{0}={1} files={2}" -f $driveLetter, $dmEntry.State, $dmFiles
                                 }) -join "; ")
                             searchState = [string]$script:SharedState.SearchState.State
-                            searchCount = [long]$script:SharedState.SearchState.Count
+                            searchCount = [long]$searchStatus.count
                             searchProgress = $script:SharedState.SearchState.Progress
                         }
                         watchdogRestarts = [int]$script:SharedState.WatchdogRestarts
