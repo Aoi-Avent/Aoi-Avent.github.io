@@ -57,7 +57,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgentVersion = "1.8.4"
+$AgentVersion = "1.8.5"
 if ($IntervalMs -lt 100) { $IntervalMs = 100 }
 if ($IntervalMs -gt 10000) { $IntervalMs = 10000 }
 $script:IntervalMs = $IntervalMs
@@ -154,6 +154,14 @@ if (Get-Variable -Name "CollectorSharedState" -ErrorAction SilentlyContinue) {
         FastReaderRestartTimes = @()
         FastReaderDisabledUntilUtc = $null
         SearchBuildRequested = $false
+        # v1.8.5: measured collector wait + inline publish
+        # fallback accounting (see Publish-InlineSnapshotIfStale).
+        CollectorWaitMs   = $null
+        CollectorWaitMaxMs = $null
+        CollectorInlinePublishes = 0
+        CollectorLastInlineUtc = $null
+        CollectorLastInlineMs = $null
+        CollectorLastInlineError = $null
     })
 }
 # Stale-while-revalidate refresh state, shared between the HTTP process,
@@ -232,7 +240,12 @@ foreach ($pair in @(
     @("CollectorAssembleMs", $null),
     @("FastReaderRestartTimes", @()),
     @("FastReaderDisabledUntilUtc", $null),
-    @("SearchBuildRequested", $false))) {
+    @("SearchBuildRequested", $false),
+    @("CollectorWaitMs", $null), @("CollectorWaitMaxMs", $null),
+    @("CollectorInlinePublishes", 0),
+    @("CollectorLastInlineUtc", $null),
+    @("CollectorLastInlineMs", $null),
+    @("CollectorLastInlineError", $null))) {
     if (-not $script:SharedState.ContainsKey($pair[0])) {
         $script:SharedState[$pair[0]] = $pair[1]
     }
@@ -2431,6 +2444,8 @@ function Invoke-FastReaderLoop {
             }
             $watch = [System.Diagnostics.Stopwatch]::StartNew()
             try {
+                $script:SharedState.FastReaderHeartbeatUtc =
+                    [DateTime]::UtcNow
                 Set-FastBreadcrumb -Section $section `
                     -Phase "read-section" -Counter $null
                 $rows = @(Read-FastSection -Key $section)
@@ -2479,6 +2494,16 @@ function Invoke-FastReaderLoop {
                             -Reason $message `
                             -Matched $state.Resolved.Matched `
                             -Missing @($state.Resolved.Missing)
+                    } else {
+                        # v1.8.5: unresolved sections (memory
+                        # stayed "pending" with no reason in
+                        # the 2026-12-24 diagnostics) must
+                        # surface why resolution failed.
+                        Set-FastDetail -Key $section `
+                            -Status "unresolved" `
+                            -Category $null -Method $null `
+                            -Reason $message -Matched 0 `
+                            -Missing @()
                     }
                 }
                 if ([int]$script:SharedState.FastReaderGeneration -ne
@@ -2506,6 +2531,8 @@ function Invoke-FastReaderLoop {
             $slice = [Math]::Min(50, $sleepMs - $slept)
             Start-Sleep -Milliseconds $slice
             $slept += $slice
+            $script:SharedState.FastReaderHeartbeatUtc =
+                [DateTime]::UtcNow
         }
     }
     } catch {
@@ -5195,6 +5222,7 @@ function Get-MetricsJson {
             $script:SharedState.CollectorPhase = @{
                 Phase    = $Phase
                 SinceUtc = [DateTime]::UtcNow
+                Generation = $CollectorGeneration
             }
         } catch { }
     }
@@ -5648,7 +5676,8 @@ function Invoke-CollectorLoop {
                 try {
                     $script:SharedState.CollectorPhase = @{
                         Phase = "publish"
-                        SinceUtc = [DateTime]::UtcNow }
+                        SinceUtc = [DateTime]::UtcNow
+                        Generation = $myGeneration }
                 } catch { }
                 $publishWatch =
                     [System.Diagnostics.Stopwatch]::StartNew()
@@ -5698,27 +5727,58 @@ function Invoke-CollectorLoop {
                     [int]$script:SharedState.ConsecutiveErrors + 1
             }
         }
+        # v1.8.5: the wait is hard-capped at IntervalMs and
+        # measured with a stopwatch deadline. The 2026-12-24
+        # diagnostics showed phase=wait for 30s even though
+        # this sleep could only ever request <=500ms: the
+        # phase label was left over from a watchdog-abandoned
+        # generation while its replacement was still parsing
+        # this script, and/or the thread was starved. The
+        # measured wait + generation tag + the inline publish
+        # fallback in the HTTP handler now make that visible
+        # and harmless.
         $elapsedMs = ((Get-Date) - $loopStart).TotalMilliseconds
         $sleepMs = $script:IntervalMs - $elapsedMs
-        if ($script:SharedState.Error) {
-            $sleepMs = [Math]::Max($sleepMs, 1000)
+        if ($sleepMs -gt $script:IntervalMs) {
+            $sleepMs = $script:IntervalMs
         }
         if ($sleepMs -lt 0) { $sleepMs = 0 }
         try {
             $script:SharedState.CollectorPhase = @{
-                Phase = "wait"; SinceUtc = [DateTime]::UtcNow }
+                Phase = "wait"; SinceUtc = [DateTime]::UtcNow
+                Generation = $myGeneration }
             $script:SharedState.CollectorHeartbeatUtc =
                 [DateTime]::UtcNow
         } catch { }
-        $script:CollectorLastWaitMs = [long][Math]::Max(0, $sleepMs)
-        $slept = 0
-        while ($slept -lt $sleepMs -and -not $script:SharedState.Stop -and
+        $waitWatch =
+            [System.Diagnostics.Stopwatch]::StartNew()
+        while ($waitWatch.ElapsedMilliseconds -lt $sleepMs -and
+               -not $script:SharedState.Stop -and
                [int]$script:SharedState.ActiveGeneration -eq
                    $myGeneration) {
-            $slice = [Math]::Min(50, $sleepMs - $slept)
-            Start-Sleep -Milliseconds $slice
-            $slept += $slice
+            $slice = [Math]::Min(50,
+                $sleepMs - $waitWatch.ElapsedMilliseconds)
+            if ($slice -le 0) { break }
+            Start-Sleep -Milliseconds ([int][Math]::Ceiling($slice))
+            try {
+                $script:SharedState.CollectorHeartbeatUtc =
+                    [DateTime]::UtcNow
+            } catch { }
         }
+        $waitWatch.Stop()
+        $script:CollectorLastWaitMs =
+            [long]$waitWatch.ElapsedMilliseconds
+        try {
+            $script:SharedState.CollectorWaitMs =
+                [long]$waitWatch.ElapsedMilliseconds
+            if ($null -eq
+                    $script:SharedState.CollectorWaitMaxMs -or
+                $waitWatch.ElapsedMilliseconds -gt
+                    [long]$script:SharedState.CollectorWaitMaxMs) {
+                $script:SharedState.CollectorWaitMaxMs =
+                    [long]$waitWatch.ElapsedMilliseconds
+            }
+        } catch { }
     }
 }
 
@@ -5779,6 +5839,7 @@ function Invoke-CimWorkerLoop {
     }
     $errorStreak = 0
     $lastFetchUtc = $null
+    $lastFetchDurationMs = $null
     $freshLimitMs = [Math]::Max(2000, $script:IntervalMs * 4)
     # v1.8.2: CIM fallback pacing. Five workers querying WMI
     # every 500ms (plus ~10 refresh producers) saturated the
@@ -5875,6 +5936,8 @@ function Invoke-CimWorkerLoop {
                     $fetched[$jobKey] = @($rows.ToArray())
                 }
                 $watch.Stop()
+                $lastFetchDurationMs =
+                    [long]$watch.ElapsedMilliseconds
                 if ([int]$script:SharedState.CimGeneration[$Section] -ne
                         $CimGeneration) { return }
                 # If the fast reader delivered while CIM was
@@ -5952,9 +6015,12 @@ function Invoke-CimWorkerLoop {
                 Set-CimStatus -Section $Section `
                     -InFlightSinceUtc $null `
                     -LastFetchUtc $lastFetchUtc -ErrorMessage $null `
-                    -ErrorStreak 0
+                    -ErrorStreak 0 `
+                    -LastFetchDurationMs $lastFetchDurationMs
             } catch {
                 $watch.Stop()
+                $lastFetchDurationMs =
+                    [long]$watch.ElapsedMilliseconds
                 $errorStreak++
                 Set-CimStatus -Section $Section `
                     -InFlightSinceUtc $null `
@@ -8449,6 +8515,64 @@ $script:CollectorLastStart = [DateTime]::MinValue
 $script:CollectorAvailable = $false
 $script:CollectorRestarts = 0
 
+function Publish-InlineSnapshotIfStale {
+    # v1.8.5 structural guarantee: if the background
+    # collector has not published for >3 intervals (thread
+    # starvation, watchdog restart re-parsing this script,
+    # a hung assembly), the HTTP main thread assembles and
+    # publishes a snapshot itself. Assembly only reads the
+    # shared volatile store + SWR cache (measured ~128ms on
+    # the real PC) and runs no synchronous query, so this
+    # cannot stall on WMI/counters. Throttled to one attempt
+    # per interval; counted in health so it stays visible.
+    try {
+        if (-not $script:CollectorAvailable) { return }
+        $ageMs = Get-SnapshotAgeMs
+        $staleLimitMs = [Math]::Max(1500, $script:IntervalMs * 3)
+        if ($null -ne $ageMs -and $ageMs -le $staleLimitMs) {
+            return
+        }
+        if ($null -eq $ageMs -and $script:SharedState.Ready) {
+            return
+        }
+        $lastInline = $script:SharedState.CollectorLastInlineUtc
+        if ($lastInline -and
+            ([DateTime]::UtcNow -
+                [DateTime]$lastInline).TotalMilliseconds -lt
+                $script:IntervalMs) {
+            return
+        }
+        $script:SharedState.CollectorLastInlineUtc =
+            [DateTime]::UtcNow
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $json = Get-MetricsJson
+        $script:SharedState.Json = $json
+        $script:SharedState.SnapshotUtc = [DateTime]::UtcNow
+        $script:SharedState.LastCollectionUtc =
+            [DateTime]::UtcNow
+        $script:SharedState.Ready = $true
+        $script:SharedState.CollectorPublishCount =
+            [long]$script:SharedState.CollectorPublishCount + 1
+        $script:SharedState.CollectorInlinePublishes =
+            [long]$script:SharedState.CollectorInlinePublishes + 1
+        $watch.Stop()
+        $script:SharedState.CollectorLastInlineMs =
+            [long]$watch.ElapsedMilliseconds
+        $script:SharedState.CollectorLastInlineError = $null
+        try {
+            $script:SharedState.CollectorPhase = @{
+                Phase = "inline-publish"
+                SinceUtc = [DateTime]::UtcNow
+                Generation = 0 }
+        } catch { }
+    } catch {
+        try {
+            $script:SharedState.CollectorLastInlineError =
+                $_.Exception.Message
+        } catch { }
+    }
+}
+
 function Start-Collector {
     if ([string]::IsNullOrEmpty($PSCommandPath)) {
         # No script file to re-invoke (interactive paste etc.).
@@ -8465,6 +8589,17 @@ function Start-Collector {
         $worker.Runspace = $runspace
         $generation = [int]$script:SharedState.ActiveGeneration + 1
         $script:SharedState.ActiveGeneration = $generation
+        # v1.8.5: never leave a previous generation's phase
+        # label in place while the new collector parses this
+        # script; health must show "starting" + generation.
+        try {
+            $script:SharedState.CollectorPhase = @{
+                Phase = "starting"
+                SinceUtc = [DateTime]::UtcNow
+                Generation = $generation }
+            $script:SharedState.CollectorHeartbeatUtc =
+                [DateTime]::UtcNow
+        } catch { }
         $escapedPath = $PSCommandPath -replace "'", "''"
         [void]$worker.AddScript(
             "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; " +
@@ -8688,6 +8823,7 @@ try {
                     } catch { }
                 }
                 Test-CollectorAlive
+                Publish-InlineSnapshotIfStale
                 Test-FastReaderAlive
                 Test-RefresherAlive
                 Test-CimWorkersAlive
@@ -8736,6 +8872,7 @@ try {
             switch ($path) {
                 "/api/metrics" {
                     Test-CollectorAlive
+                    Publish-InlineSnapshotIfStale
                     Test-FastReaderAlive
                     Test-RefresherAlive
                     if (-not $script:CollectorAvailable) {
@@ -8964,6 +9101,11 @@ try {
                         collectorJsonFallbacks = [long]$script:SharedState.CollectorJsonFallbacks
                         collectorLastJsonError = $script:SharedState.CollectorLastJsonError
                         collectorPhaseMs = $script:SharedState.CollectorPhaseMs
+                        collectorWaitMs = $script:SharedState.CollectorWaitMs
+                        collectorWaitMaxMs = $script:SharedState.CollectorWaitMaxMs
+                        collectorInlinePublishes = [long]$script:SharedState.CollectorInlinePublishes
+                        collectorLastInlineMs = $script:SharedState.CollectorLastInlineMs
+                        collectorLastInlineError = $script:SharedState.CollectorLastInlineError
                         snapshotBytes = $script:SharedState.SnapshotBytes
                         fastReaderLastRestartReason = $script:SharedState.FastReaderLastRestartReason
                         collectorLastPublishAgeMs = Get-SnapshotAgeMs
@@ -8971,6 +9113,7 @@ try {
                         collectorPhase = $(if ($script:SharedState.CollectorPhase) {
                             [ordered]@{
                                 phase = $script:SharedState.CollectorPhase.Phase
+                                generation = $script:SharedState.CollectorPhase.Generation
                                 ageMs = [long][Math]::Max(0, ([DateTime]::UtcNow - [DateTime]$script:SharedState.CollectorPhase.SinceUtc).TotalMilliseconds)
                             }
                         } else { $null })
