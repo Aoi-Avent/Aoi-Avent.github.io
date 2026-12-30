@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>思い出 — スタートページ</title>
+<style>
+  :root{--bg:#e9e2d2;--surface:#f7f1e1;--surface2:#efe6d0;--text:#2a2535;--dim:#6f6a7d;--border:#d5c9ab;--accent:#c96f35;--on-accent:#fff7ea;--sticky:#f6d98a}
+  @media (prefers-color-scheme:dark){:root{--bg:#141b33;--surface:#1e2747;--surface2:#263158;--text:#f0e9d8;--dim:#a7aec6;--border:#35406b;--accent:#e08a4c;--on-accent:#2a1a0c}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:"Hiragino Kaku Gothic ProN","Yu Gothic",system-ui,sans-serif}
+  main{max-width:1024px;margin:0 auto;padding:24px 16px 64px}
+  h1{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:30px;margin:4px 0}
+  h2{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-size:20px;margin:0 0 4px}
+  .sub{color:var(--dim);font-size:14px;margin:0 0 12px}
+  .paper{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px;margin-bottom:20px;box-shadow:0 10px 30px rgba(0,0,0,.14)}
+  .grid{display:grid;gap:20px}
+  @media(min-width:800px){.grid2{grid-template-columns:1fr 1fr}.grid3{grid-template-columns:1fr 1fr 1fr}}
+  button{cursor:pointer;border:1px solid var(--border);background:var(--surface2);color:var(--text);border-radius:999px;padding:8px 16px;font-size:14px;min-height:36px}
+  button.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:700}
+  button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:700}
+  input,textarea,select{width:100%;border:1px solid var(--border);background:var(--surface2);color:var(--text);border-radius:12px;padding:10px 12px;font-size:14px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .chip{border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:6px 12px;font-size:12px;color:var(--text);text-decoration:none}
+  .sticky{background:var(--sticky);color:#4a3a14;border-radius:4px 4px 14px 4px;padding:14px;margin-bottom:10px}
+  .mincho{font-family:"Hiragino Mincho ProN","Yu Mincho",serif}
+  .big{font-size:19px;line-height:1.8}
+  .dim{color:var(--dim);font-size:13px}
+  .bar{height:12px;border-radius:999px;background:var(--surface2);overflow:hidden}
+  .bar>div{height:100%;background:var(--accent)}
+  .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+  .cal span{aspect-ratio:1;display:flex;align-items:center;justify-content:center;border-radius:8px;font-size:12px;background:var(--surface2);color:var(--dim)}
+  .cal span.hit{background:var(--accent);color:var(--on-accent)}
+  .cal span.today{outline:2px solid var(--accent);font-weight:700}
+  #notice{display:none}
+</style>
+</head>
+<body>
+<main>
+  <p class="dim" id="dateLine"></p>
+  <h1 id="greeting">おはようございます。</h1>
+  <p class="sub">昨日の自分と、地続きで始めましょう。記録はこのブラウザの中だけに保存されます。</p>
+  <nav class="row" style="margin-bottom:20px">
+    <a class="chip" href="#rating">すっからかん度</a><a class="chip" href="#yesterday">昨日のしおり</a>
+    <a class="chip" href="#bookmark">今日のしおり</a><a class="chip" href="#notes">小さな記録</a>
+    <a class="chip" href="#gacha">思い出ガチャ</a><a class="chip" href="#calendar">月の地層</a>
+    <a class="chip" href="#letters">未来への手紙</a><a class="chip" href="#data">データ</a>
+  </nav>
+  <p id="notice" class="paper" role="status"></p>
+
+  <section class="paper" id="rating">
+    <h2>今朝のすっからかん度</h2>
+    <p class="sub">昨日の自分と、どれくらい地続きですか。</p>
+    <div class="row" id="ratingBtns"></div>
+    <p class="dim" id="streakLine"></p>
+  </section>
+
+  <section class="paper" id="yesterday">
+    <p class="dim" id="yesterdayLabel">昨日のしおり</p>
+    <h2 class="mincho" style="font-size:26px">昨日の自分は、こんな一日でした。</h2>
+    <div id="yesterdayBody"></div>
+  </section>
+
+  <div class="grid grid3">
+    <section class="paper">
+      <h2>今日の空と色</h2>
+      <p id="skyLine" class="big mincho"></p>
+      <p class="dim" id="foodLine"></p>
+    </section>
+    <section class="paper">
+      <h2>今日の小さな挑戦</h2>
+      <p id="challengeText" class="big mincho"></p>
+      <button class="primary" id="challengeBtn">できた</button>
+    </section>
+    <section class="paper">
+      <h2>幸福度メーター</h2>
+      <p class="mincho" style="font-size:36px;margin:4px 0"><span id="happyNum">0</span><span class="dim"> / 100</span></p>
+      <div class="bar"><div id="happyBar" style="width:0%"></div></div>
+      <p class="dim">要素があるほど、幸福度も比例するはずです。</p>
+    </section>
+  </div>
+
+  <section class="paper">
+    <h2>その日の空模様</h2>
+    <p class="sub">心の天気・今日の曲・場所。</p>
+    <div class="row" id="weatherBtns"></div>
+    <div class="grid grid2" style="margin-top:12px">
+      <input id="songInput" placeholder="今日の曲" aria-label="今日の曲">
+      <input id="placeInput" placeholder="今日の場所" aria-label="今日の場所">
+    </div>
+  </section>
+
+  <section class="paper" id="bookmark">
+    <h2>今日のしおり</h2>
+    <p class="sub">1日30秒だけ。明日の朝、昨日のしおりとして出てきます。</p>
+    <textarea id="bookmarkText" rows="3" placeholder="今日の景色や、自分の言葉そのままをどうぞ"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="bookmarkBtn">しおりを挟む</button>
+      <button id="voiceBtn">声で書く</button>
+    </div>
+    <ul id="todayBookmarks"></ul>
+  </section>
+
+  <section class="paper" id="notes">
+    <h2>小さな記録の束</h2>
+    <p class="sub">どれも一言で大丈夫です。</p>
+    <div class="grid grid3" id="noteGrid"></div>
+  </section>
+
+  <div class="grid grid2">
+    <section class="paper" id="gacha">
+      <h2>思い出ガチャ</h2>
+      <p class="sub">読み込んだエピソードから3話。データは下の「データ」から読み込めます。</p>
+      <button class="primary" id="gachaBtn">回す</button>
+      <div id="gachaBody" style="margin-top:12px"></div>
+    </section>
+    <section class="paper">
+      <h2>今日の一言</h2>
+      <p class="sub">エピソードの中の言葉から。</p>
+      <blockquote id="quoteText" class="big mincho" style="margin:0"></blockquote>
+      <p class="dim" id="quoteSrc"></p>
+      <button id="quoteBtn">別の一言</button>
+    </section>
+  </div>
+
+  <div class="grid grid2">
+    <section class="paper" id="calendar">
+      <h2>月の地層</h2>
+      <p class="sub">記録のある日ほど濃く光ります。</p>
+      <div class="cal" id="calGrid"></div>
+    </section>
+    <section class="paper">
+      <h2>数字で見る私</h2>
+      <div id="statsBody"></div>
+      <h2 style="margin-top:20px">静かなタイマー</h2>
+      <p class="mincho" style="font-size:36px;margin:4px 0" id="timerText">01:00</p>
+      <div class="row">
+        <button data-secs="60">呼吸 1分</button>
+        <button data-secs="300">座禅 5分</button>
+        <button data-secs="1500">集中 25分</button>
+        <button class="primary" id="timerBtn">始める</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="grid grid2">
+    <section class="paper">
+      <h2>伏線の回収</h2>
+      <div id="threadList"></div>
+      <div class="row" style="margin-top:10px">
+        <input id="threadInput" placeholder="伏線を置く" aria-label="伏線を置く" style="flex:1">
+        <button class="primary" id="threadBtn">置く</button>
+      </div>
+    </section>
+    <section class="paper" id="letters">
+      <h2>未来の自分への手紙</h2>
+      <div id="letterList"></div>
+      <textarea id="letterText" rows="3" placeholder="未来の自分へ"></textarea>
+      <div class="row" style="margin-top:10px">
+        <input type="date" id="letterDate" aria-label="手紙の配達日" style="width:auto">
+        <button class="primary" id="letterBtn">封をする</button>
+      </div>
+    </section>
+  </div>
+
+  <section class="paper" id="data">
+    <h2>データ</h2>
+    <p class="sub">Museスペース版の「バックアップJSON」を読み込むと、エピソードやしおりがここでも使えます。書き出しもできます。</p>
+    <div class="row">
+      <label class="chip" style="cursor:pointer">JSONを読み込む<input type="file" id="importFile" accept="application/json" hidden></label>
+      <button id="exportBtn">JSONを書き出す</button>
+    </div>
+    <p class="dim" id="dataLine"></p>
+  </section>
+
+  <p class="dim" style="text-align:center">拾う → 編む → 毎日再会する。その循環のためのページです。</p>
+</main>
+<script>
+"use strict";
+const KEY = "omoide-pages-v1";
+const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo" }).format(new Date());
+function shift(date, days){ const [y,m,d]=date.split("-").map(Number); return new Date(Date.UTC(y,m-1,d+days)).toISOString().slice(0,10); }
+const yesterday = shift(today,-1);
+function fmt(date){ const [y,m,d]=date.split("-").map(Number); const w=["日","月","火","水","木","金","土"][new Date(Date.UTC(y,m-1,d)).getUTCDay()]; return `${y}年${m}月${d}日（${w}）`; }
+function hash(s){ let h=0; for(const c of s) h=(h*31+c.charCodeAt(0))|0; return Math.abs(h); }
+let db = { episodes:[], bookmarks:[], ratings:{}, threads:[], moods:{}, letters:[], notes:[] };
+try { const raw = localStorage.getItem(KEY); if (raw) db = Object.assign(db, JSON.parse(raw)); } catch(e) {}
+function save(){ localStorage.setItem(KEY, JSON.stringify(db)); render(); }
+function notice(msg){ const el=document.getElementById("notice"); el.textContent=msg; el.style.display="block"; }
+const RATING=["すっからかん","薄い","半分くらい","つながってる","地続き"];
+const WEATHERS=["晴れ","曇り","雨","雪","嵐","虹"];
+const KINDS=[["gratitude","感謝メモ"],["dream","夢の記録"],["idea","アイデア置き場"],["meal","今日のごはん"],["purchase","買ったもの"],["learning","学んだこと"],["work","仕事の足跡"],["promise","約束メモ"],["wish","願いごと"],["plant","植物の様子"],["sleep","睡眠メモ"],["sound","今日の音"]];
+const CHALLENGES=["いつもと違う道を少し歩いてみる","写真を1枚、空だけ撮る","誰かにありがとうを伝える","5分だけ座禅か深呼吸をする","机の上をひとつだけ片付ける","新しい曲を1曲聴く","窓の外を1分眺める","温かい飲み物をゆっくり飲む","昔の写真を1枚見返す","ストレッチを3分する","今日の景色を一言で書く","植物に水をあげて様子を見る"];
+const COLORS=[["藍色","#2b3a67"],["朝焼け橙","#e08a4c"],["若葉色","#7fae5a"],["桜色","#e8a7b8"],["山吹色","#e3a008"],["空色","#6db3d8"],["藤色","#9a86c8"],["柿色","#d1603d"],["抹茶色","#8a9a5b"],["雪色","#eef1f4"],["珊瑚色","#ef8354"],["深緑","#2e5e4e"]];
+const FOOD=["みかん、鍋、白菜","恵方巻き、節分の豆","菜の花、苺","筍、桜餅","新茶、柏餅","梅、紫蘇","桃、とうもろこし","西瓜、枝豆","梨、秋刀魚","栗、柿","りんご、焼き芋","みかん、鍋、はと麦茶"];
+let quoteSeed=0, gachaSeed=0;
+
+function esc(s){ return String(s??"").replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function episodeHtml(e){
+  const date = e.dateLabel || e.eventDate || e.yearMonth || "日付は記録なし";
+  return `<article style="margin-bottom:16px"><p class="dim">${e.num?`第${e.num}話 ・ `:""}${esc(date)}</p><h3 class="mincho" style="margin:2px 0">${esc(e.title)}</h3><p style="line-height:1.7">${esc(e.body)}</p></article>`;
+}
+function quotes(){
+  const seen=new Set(), out=[];
+  for(const e of db.episodes){ for(const m of String(e.body||"").matchAll(/「([^」]{2,40})」/g)){ if(!seen.has(m[1])){seen.add(m[1]);out.push({text:m[1],ep:e});} } }
+  return out;
+}
+function render(){
+  document.getElementById("dateLine").textContent = fmt(today);
+  const hour = Number(new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Tokyo",hour:"numeric",hour12:false}).format(new Date()));
+  document.getElementById("greeting").textContent = (hour<5?"夜更けですね":hour<11?"おはようございます":hour<18?"こんにちは":"おつかれさまです")+"。";
+  // rating
+  const rb=document.getElementById("ratingBtns"); rb.innerHTML="";
+  RATING.forEach((label,i)=>{
+    const b=document.createElement("button"); b.textContent=`${i+1} ${label}`;
+    b.setAttribute("aria-pressed", db.ratings[today]===i+1 ? "true":"false");
+    b.onclick=()=>{ db.ratings[today]=i+1; save(); notice(`今朝のすっからかん度は「${label}」で記録しました。`); };
+    rb.appendChild(b);
+  });
+  const days=new Set([...db.bookmarks.map(b=>b.date),...Object.keys(db.ratings)]);
+  let streak=0, cursor=days.has(today)?today:yesterday;
+  while(days.has(cursor)){ streak++; cursor=shift(cursor,-1); }
+  document.getElementById("streakLine").textContent=`連続記録：${streak}日`;
+  // yesterday
+  const yb=db.bookmarks.filter(b=>b.date===yesterday);
+  const ye=db.episodes.filter(e=>e.eventDate===yesterday);
+  document.getElementById("yesterdayLabel").textContent=`昨日のしおり ・ ${fmt(yesterday)}`;
+  document.getElementById("yesterdayBody").innerHTML =
+    (yb.length||ye.length)
+      ? yb.map(b=>`<p class="big mincho">${esc(b.text)}</p>`).join("") + ye.slice(0,3).map(episodeHtml).join("")
+      : `<p class="dim">まだ昨日の場面が残っていません。今日のしおりを挟んでおくと、明日の朝ここに出てきます。</p>`;
+  // sky / color / food
+  const age=(( (Date.parse(today)-Date.parse("2000-01-06"))/86400000 % 29.530588853)+29.530588853)%29.530588853;
+  const moon = age<1.5?"新月":age<6?"三日月〜上弦へ":age<9?"上弦の月":age<13.5?"満ちていく月":age<16?"満月":age<21?"欠けていく月":age<24?"下弦の月":"新月へ向かう月";
+  const color=COLORS[hash("color-"+today)%COLORS.length];
+  document.getElementById("skyLine").innerHTML=`月齢${age.toFixed(1)}、今夜は${moon}の頃。今日の色は<span style="display:inline-block;width:18px;height:18px;border-radius:50%;background:${color[1]};vertical-align:-3px"></span> ${color[0]}です。`;
+  document.getElementById("foodLine").textContent=`季節の味覚：${FOOD[Number(today.slice(5,7))-1]}`;
+  // challenge
+  const challenge=CHALLENGES[hash("challenge-"+today)%CHALLENGES.length];
+  document.getElementById("challengeText").textContent=challenge;
+  const done=db.notes.some(n=>n.kind==="challenge"&&n.date===today);
+  const cb=document.getElementById("challengeBtn");
+  cb.textContent=done?"達成済みです":"できた"; cb.disabled=done;
+  cb.onclick=()=>{ db.notes.push({kind:"challenge",date:today,text:challenge}); save(); notice("今日の小さな挑戦、達成です。"); };
+  // happiness
+  const mood=db.moods[today]||{};
+  const happy=Math.min(100,Math.round((db.ratings[today]||0)*10+(mood.weather==="晴れ"||mood.weather==="虹"?15:mood.weather?8:0)+Math.min(20,db.notes.filter(n=>n.date===today).length*5)+(db.bookmarks.some(b=>b.date===today)?15:0)));
+  document.getElementById("happyNum").textContent=happy;
+  document.getElementById("happyBar").style.width=happy+"%";
+  // weather
+  const wb=document.getElementById("weatherBtns"); wb.innerHTML="";
+  WEATHERS.forEach(w=>{
+    const b=document.createElement("button"); b.textContent=w;
+    b.setAttribute("aria-pressed", mood.weather===w?"true":"false");
+    b.onclick=()=>{ db.moods[today]=Object.assign({},db.moods[today],{weather:w}); save(); };
+    wb.appendChild(b);
+  });
+  document.getElementById("songInput").value=mood.song||"";
+  document.getElementById("placeInput").value=mood.place||"";
+  // today bookmarks
+  document.getElementById("todayBookmarks").innerHTML=db.bookmarks.filter(b=>b.date===today)
+    .map(b=>`<li class="mincho big">${esc(b.text)}</li>`).join("");
+  // notes grid
+  const ng=document.getElementById("noteGrid"); ng.innerHTML="";
+  for(const [kind,label] of KINDS){
+    const items=db.notes.filter(n=>n.kind===kind);
+    const div=document.createElement("div");
+    div.style.cssText="background:var(--surface2);border-radius:12px;padding:14px";
+    div.innerHTML=`<p style="font-weight:700;margin:0 0 8px">${label} <span class="dim">${items.length}件</span></p>
+      <div class="row"><input placeholder="一言どうぞ" aria-label="${label}を書く" style="flex:1;min-width:0"><button class="primary">残す</button></div>
+      <ul style="margin:8px 0 0;padding-left:18px">${items.slice(-3).reverse().map(n=>`<li>${esc(n.text)} <span class="dim">${n.date.slice(5)}</span></li>`).join("")}</ul>`;
+    const input=div.querySelector("input"), btn=div.querySelector("button");
+    btn.onclick=()=>{ const text=input.value.trim(); if(!text){notice(`${label}に一言どうぞ。`);return;} db.notes.push({kind,date:today,text}); save(); notice("小さな記録を残しました。"); };
+    ng.appendChild(div);
+  }
+  // gacha + quote
+  const eps=db.episodes;
+  if(eps.length>=3){
+    const picked=[]; let seed=hash(`gacha-${today}-${gachaSeed}`);
+    while(picked.length<3){ seed=(seed*31+17)%100000; const e=eps[seed%eps.length]; if(!picked.includes(e)) picked.push(e); }
+    document.getElementById("gachaBody").innerHTML=picked.map(episodeHtml).join("");
+  } else {
+    document.getElementById("gachaBody").innerHTML=`<p class="dim">エピソードを読み込むと、ここで再会できます。</p>`;
+  }
+  const qs=quotes();
+  if(qs.length){
+    const q=qs[(hash(today)+quoteSeed)%qs.length];
+    document.getElementById("quoteText").textContent=`「${q.text}」`;
+    document.getElementById("quoteSrc").textContent=`「${q.ep.title}」より（言葉のコレクション全${qs.length}個）`;
+  } else {
+    document.getElementById("quoteText").textContent="まだ言葉が集まっていません。";
+    document.getElementById("quoteSrc").textContent="";
+  }
+  // calendar
+  const [y,m]=today.split("-").map(Number);
+  const blanks=new Date(Date.UTC(y,m-1,1)).getUTCDay();
+  const dim=new Date(Date.UTC(y,m,0)).getUTCDate();
+  let cal="";
+  for(let i=0;i<blanks;i++) cal+="<span></span>";
+  for(let d=1;d<=dim;d++){
+    const date=`${y}-${String(m).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+    const hit=db.bookmarks.some(b=>b.date===date)||db.episodes.some(e=>e.eventDate===date)||db.ratings[date];
+    cal+=`<span class="${hit?"hit":""} ${date===today?"today":""}">${d}</span>`;
+  }
+  document.getElementById("calGrid").innerHTML=cal;
+  // stats
+  document.getElementById("statsBody").innerHTML=
+    `<p>エピソード ${eps.length}話 ・ しおり ${db.bookmarks.length}枚 ・ 小さな記録 ${db.notes.length}件 ・ ありがとう ${db.notes.filter(n=>n.kind==="gratitude").length}件 ・ 連続記録 ${streak}日</p>`;
+  // threads
+  document.getElementById("threadList").innerHTML=db.threads.filter(t=>!t.done)
+    .map((t,i)=>`<div class="sticky"><label><input type="checkbox" data-thread="${i}" style="width:auto"> ${esc(t.title)}</label></div>`).join("")
+    || `<p class="dim">開いたままの伏線はありません。</p>`;
+  document.querySelectorAll("[data-thread]").forEach(el=>{
+    el.onchange=()=>{ const open=db.threads.filter(t=>!t.done); const t=open[Number(el.dataset.thread)]; if(t){t.done=true; save(); notice(`伏線を回収しました：「${t.title}」`);} };
+  });
+  // letters
+  document.getElementById("letterList").innerHTML=db.letters.map(l=>
+    l.deliverDate<=today
+      ? `<div class="sticky"><p class="dim">${fmt(l.deliverDate)}に届いた手紙</p><p class="mincho big">${esc(l.text)}</p></div>`
+      : `<p class="dim">封をした手紙（${fmt(l.deliverDate)}に開きます）</p>`
+  ).join("");
+  document.getElementById("dataLine").textContent=`エピソード${eps.length}話・しおり${db.bookmarks.length}枚・記録${db.notes.length}件をこのブラウザに保存中です。`;
+}
+document.getElementById("bookmarkBtn").onclick=()=>{
+  const el=document.getElementById("bookmarkText"); const text=el.value.trim();
+  if(!text){ notice("一言だけでも大丈夫です。今日の景色や、自分の言葉をどうぞ。"); return; }
+  db.bookmarks.push({date:today,text}); el.value=""; save(); notice("今日のしおりを挟みました。");
+};
+document.getElementById("voiceBtn").onclick=()=>{
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){ notice("この環境では音声入力が使えませんでした。キーボードでどうぞ。"); return; }
+  const rec=new SR(); rec.lang="ja-JP";
+  rec.onresult=e=>{ const t=e.results[0][0].transcript; const el=document.getElementById("bookmarkText"); el.value=(el.value?el.value:"")+t; };
+  rec.onerror=()=>notice("音声入力がうまくいきませんでした。");
+  rec.start(); notice("聞いています…");
+};
+document.getElementById("songInput").onblur=e=>{ const v=e.target.value.trim(); if(v){ db.moods[today]=Object.assign({},db.moods[today],{song:v}); save(); } };
+document.getElementById("placeInput").onblur=e=>{ const v=e.target.value.trim(); if(v){ db.moods[today]=Object.assign({},db.moods[today],{place:v}); save(); } };
+document.getElementById("gachaBtn").onclick=()=>{ gachaSeed++; render(); };
+document.getElementById("quoteBtn").onclick=()=>{ quoteSeed++; render(); };
+document.getElementById("threadBtn").onclick=()=>{
+  const el=document.getElementById("threadInput"); const title=el.value.trim();
+  if(!title){ notice("伏線の題名を入れてください。"); return; }
+  db.threads.push({title,done:false}); el.value=""; save(); notice("伏線を置きました。");
+};
+document.getElementById("letterDate").value=shift(today,365);
+document.getElementById("letterBtn").onclick=()=>{
+  const text=document.getElementById("letterText").value.trim();
+  const deliverDate=document.getElementById("letterDate").value;
+  if(!text||!deliverDate){ notice("手紙の本文と配達日を入れてください。"); return; }
+  db.letters.push({deliverDate,text}); document.getElementById("letterText").value=""; save();
+  notice(`未来の自分への手紙を封しました。${fmt(deliverDate)}に開きます。`);
+};
+document.getElementById("importFile").onchange=async e=>{
+  const file=e.target.files[0]; if(!file) return;
+  try{
+    const data=JSON.parse(await file.text());
+    if(Array.isArray(data.episodes)) db.episodes=data.episodes;
+    if(Array.isArray(data.bookmarks)) db.bookmarks=data.bookmarks.map(b=>({date:b.date,text:b.text}));
+    if(Array.isArray(data.ratings)) for(const r of data.ratings) db.ratings[r.date]=r.score;
+    if(Array.isArray(data.threads)) db.threads=data.threads.map(t=>({title:t.title,done:t.status==="done"}));
+    if(Array.isArray(data.moods)) for(const m of data.moods) db.moods[m.date]={weather:m.weather,song:m.song,place:m.place};
+    if(Array.isArray(data.notes)) db.notes=data.notes;
+    save(); notice("データを読み込みました。思い出と再会できます。");
+  }catch(err){ notice("読み込めませんでした。バックアップJSONを選んでください。"); }
+  e.target.value="";
+};
+document.getElementById("exportBtn").onclick=()=>{
+  const blob=new Blob([JSON.stringify(db,null,2)],{type:"application/json"});
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=`omoide-pages-${today}.json`; a.click();
+  URL.revokeObjectURL(a.href); notice("JSONを書き出しました。");
+};
+// timer
+let total=60,left=60,timerId=null;
+function timerRender(){ document.getElementById("timerText").textContent=`${String(Math.floor(left/60)).padStart(2,"0")}:${String(left%60).padStart(2,"0")}`; }
+document.querySelectorAll("[data-secs]").forEach(b=>{ b.onclick=()=>{ total=left=Number(b.dataset.secs); clearInterval(timerId); timerId=null; document.getElementById("timerBtn").textContent="始める"; timerRender(); }; });
+document.getElementById("timerBtn").onclick=e=>{
+  if(timerId){ clearInterval(timerId); timerId=null; e.target.textContent="始める"; return; }
+  if(left===0) left=total;
+  e.target.textContent="止める";
+  timerId=setInterval(()=>{ left--; timerRender(); if(left<=0){ clearInterval(timerId); timerId=null; e.target.textContent="もう一度"; notice("おつかれさまでした。少し、ほっとしましたか。"); } },1000);
+};
+render(); timerRender();
+</script>
+</body>
+</html>

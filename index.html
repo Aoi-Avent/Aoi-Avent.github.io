@@ -734,6 +734,194 @@ body[data-theme="vista"] #wmHelp{background:rgba(238,245,252,.97);border-color:r
 #wmHelp h2{margin:0 0 8px;font-size:16px}
 #wmHelp kbd{background:#fff;border:1px solid #b8b29a;border-bottom-width:2px;border-radius:3px;padding:0 5px;font:inherit;font-size:12px}
 #wmHelp button{margin-top:10px;padding:4px 18px;font:inherit;cursor:pointer}
+/* ===== XP Phase2: shell (Claude案 2026-12-30、Muse検証済み) ===== */
+body[data-theme="xp"]{--taskbar-h:30px}
+body[data-theme="xp"] :is(#icons,#taskbar,#startmenu){
+  font-family:"MS UI Gothic","MS PGothic",Tahoma,"Meiryo UI","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
+  font-size:12px}
+body[data-theme="xp"] :is(.dicon,.taskbtn,#startbtn,.sm-item,#sm-foot button){font-family:inherit}
+
+/* --- desktop icons --- */
+body[data-theme="xp"] #icons{left:8px;top:8px;width:75px;gap:0}
+body[data-theme="xp"] .dicon{box-sizing:border-box;width:75px;height:75px;padding:4px 1px 0;
+  border-radius:0;background:none;align-items:center;text-align:center;outline:0}
+body[data-theme="xp"] .dicon:hover{background:none}
+body[data-theme="xp"] .dicon .glyph{width:32px;height:32px;font-size:28px;line-height:32px}
+body[data-theme="xp"] .dicon .glyph :is(svg,img){width:32px;height:32px}
+body[data-theme="xp"] .dicon .label{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+  overflow:hidden;width:fit-content;max-width:100%;margin:2px auto 0;padding:0 2px;
+  font-size:12px;line-height:14px;color:#fff;text-shadow:1px 1px 1px rgba(0,0,0,.9)}
+body[data-theme="xp"] .dicon:hover .label{background:rgba(49,106,197,.4)}
+body[data-theme="xp"] .dicon:is(:focus,.selected) .label{background:#316ac5;text-shadow:none}
+body[data-theme="xp"] .dicon:focus-visible .label{outline:1px dotted #fff}
+
+/* --- taskbar --- */
+body[data-theme="xp"] #taskbar{height:30px;padding:0;gap:3px;align-items:center;
+  background:linear-gradient(#1f2f86,#3682e5 7%,#245bd6 20%,#245ddb 55%,#2562df 88%,#1941a5)}
+
+/* --- start button --- */
+body[data-theme="xp"] #startbtn{box-sizing:border-box;flex:0 0 99px;width:99px;height:30px;
+  align-self:stretch;margin:0;padding:0 0 2px 8px;gap:4px;justify-content:flex-start;
+  border:0;border-radius:0 12px 12px 0;
+  font-size:15px;font-weight:bold;font-style:italic;white-space:nowrap;color:#fff;
+  text-shadow:1px 1px 2px rgba(0,0,0,.5);filter:none;
+  background:linear-gradient(#5eb15e,#3c9d3c 15%,#388e38 70%,#2a6e2a);
+  box-shadow:inset 0 1px 1px rgba(255,255,255,.35),1px 0 3px rgba(0,0,0,.35)}
+body[data-theme="xp"] #startbtn:hover{filter:none;
+  background:linear-gradient(#73c873,#4bb44b 15%,#44a444 70%,#328232)}
+body[data-theme="xp"] #startbtn:is(:active,[aria-expanded="true"]){filter:none;
+  background:linear-gradient(#255f25,#317a31 15%,#388838);
+  box-shadow:inset 2px 2px 4px rgba(0,0,0,.5)}
+body[data-theme="xp"] #startbtn:focus-visible{outline:1px dotted #fff;outline-offset:-4px}
+body[data-theme="xp"] #startbtn .flag{width:18px;height:18px;flex:0 0 18px}
+
+/* --- task buttons --- */
+body[data-theme="xp"] .taskbtn{box-sizing:border-box;flex:0 1 160px;min-width:0;max-width:160px;
+  height:25px;padding:0 8px;gap:4px;align-items:center;justify-content:flex-start;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border:0;border-radius:3px;
+  font-size:12px;color:#fff;filter:none;
+  background:linear-gradient(#5a9bfa,#3c81f3 14%,#3c81f3 82%,#2e68cf);
+  box-shadow:inset 1px 1px 1px rgba(255,255,255,.3),inset -1px -1px 1px rgba(0,0,0,.25)}
+body[data-theme="xp"] .taskbtn > span:not(.glyph){min-width:0;overflow:hidden;text-overflow:ellipsis}
+body[data-theme="xp"] .taskbtn .glyph{width:16px;height:16px;flex:0 0 16px}
+body[data-theme="xp"] .taskbtn.wm-minimized{opacity:1;font-style:normal}
+body[data-theme="xp"] .taskbtn:hover{filter:none;
+  background:linear-gradient(#7dbbff,#53a3ff 14%,#53a3ff 82%,#3a7fdc)}
+body[data-theme="xp"] .taskbtn.active{font-weight:bold;
+  background:linear-gradient(#163f91,#1e52b7 18%,#1e52b7 85%,#2a63c8);
+  box-shadow:inset 1px 1px 3px rgba(0,0,0,.55)}
+body[data-theme="xp"] .taskbtn.active:hover{background:linear-gradient(#1b4ba8,#2a63cc 18%,#2a63cc)}
+body[data-theme="xp"] .taskbtn:focus-visible{outline:1px dotted #fff;outline-offset:-3px}
+
+/* --- tray / clock --- */
+body[data-theme="xp"] #tray{box-sizing:border-box;height:30px;align-self:stretch;margin-left:auto;
+  padding:0 10px;font-size:12px;color:#fff;border-left:1px solid #1042af;
+  background:linear-gradient(#0c59b9,#18b5f2 10%,#0d8dea 60%,#119be9 90%,#095bc9);
+  box-shadow:inset 1px 0 1px #5cc8ff}
+body[data-theme="xp"] #clock{text-align:center;white-space:nowrap}
+body[data-theme="xp"] #clock small{display:none}
+
+/* --- start menu --- */
+body[data-theme="xp"] #startmenu{box-sizing:border-box;left:0;bottom:var(--taskbar-h);
+  width:380px;max-width:96vw;border:1px solid #0831d9;border-radius:8px 8px 0 0;
+  box-shadow:2px -1px 6px rgba(0,0,0,.35)}
+body[data-theme="xp"] #sm-head{box-sizing:border-box;height:64px;padding:0 6px;
+  font-size:14px;font-weight:bold;color:#fff;text-shadow:1px 1px 2px rgba(0,0,0,.5);
+  border-radius:7px 7px 0 0;box-shadow:inset 0 -2px 0 #e68b2c;
+  background:linear-gradient(#1868ce,#0e60cb 15%,#1e70d9 55%,#4791eb)}
+body[data-theme="xp"] #sm-head img{width:48px;height:48px;border:2px solid #fff;border-radius:3px}
+body[data-theme="xp"] :is(#sm-left,#sm-right){box-sizing:border-box;min-width:0;overflow-y:auto;
+  min-height:min(376px,calc(100vh - 132px));max-height:calc(100vh - 132px)}
+body[data-theme="xp"] #sm-left{flex:190 1 0;padding:6px 5px;background:#fff;color:#000}
+body[data-theme="xp"] #sm-right{flex:188 1 0;padding:6px 13px 6px 12px;
+  background:#d3e5fa;border-left:1px solid #95bdee}
+body[data-theme="xp"] .sm-item{box-sizing:border-box;width:100%;min-height:36px;padding:0 6px;
+  align-items:center;border-radius:0;font-size:12px;line-height:14px}
+body[data-theme="xp"] .sm-item .glyph{width:26px;height:26px;flex:0 0 26px}
+body[data-theme="xp"] .sm-item small{font-size:11px;line-height:13px}
+body[data-theme="xp"] #sm-right .sm-item{min-height:26px;color:#00136b;font-weight:bold}
+body[data-theme="xp"] #sm-right .sm-item .glyph{width:20px;height:20px;flex-basis:20px;font-size:16px}
+body[data-theme="xp"] :is(#sm-left,#sm-right) .sm-item:is(:hover,:focus-visible){
+  background:#316ac5;color:#fff;outline:0}
+body[data-theme="xp"] .sm-item:is(:hover,:focus-visible) small{color:#fff}
+
+/* --- start menu footer --- */
+body[data-theme="xp"] #sm-foot{box-sizing:border-box;height:38px;padding:0 9px;
+  justify-content:flex-end;align-items:center;
+  background:linear-gradient(#4282d6,#3786e4 25%,#2072db 55%,#0f61cb)}
+body[data-theme="xp"] #sm-foot button{height:26px;padding:0 8px;border:0;border-radius:3px;
+  background:transparent;font-size:12px;color:#fff;filter:none}
+body[data-theme="xp"] #sm-foot button:hover{filter:none;
+  background:linear-gradient(rgba(255,255,255,.28),rgba(255,255,255,.12))}
+body[data-theme="xp"] #sm-foot button:active{background:rgba(0,0,0,.2)}
+body[data-theme="xp"] #sm-foot button:focus-visible{outline:1px dotted #fff}
+/* ===== XP Phase3: window frame & operation (Claude案 2026-12-30、Muse検証・実セレクタへ修正) ===== */
+body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow){
+  --f1:#0831d9;--f2:#166aee;--f3:#0855dd;--cap:#0053ee;
+  box-sizing:border-box;border:3px solid transparent;border-top:0;border-radius:8px 8px 0 0;
+  background:
+    linear-gradient(0deg,var(--f1) 1px,var(--f2) 0 2px,var(--f3) 0) bottom/100% 3px no-repeat border-box,
+    linear-gradient(90deg,var(--f1) 1px,var(--f2) 0 2px,var(--f3) 0) left/3px 100% no-repeat border-box,
+    linear-gradient(270deg,var(--f1) 1px,var(--f2) 0 2px,var(--f3) 0) right/3px 100% no-repeat border-box,
+    linear-gradient(var(--cap),var(--cap)) top/100% 8px no-repeat border-box,
+    #ece9d8;
+  box-shadow:1px 2px 8px rgba(0,0,0,.35);will-change:auto}
+body[data-theme="xp"] :is(#titlebar,#devTitlebar),
+body[data-theme="xp"] #monitorWindow:not(.rpg) #monitorTitlebar{
+  box-sizing:border-box;flex:none;height:29px;padding:0 3px;gap:2px;align-items:center;
+  border-radius:5px 5px 0 0;color:#fff;white-space:nowrap;overflow:hidden;
+  background:linear-gradient(#0997ff,#0053ee 8%,#0050ee 40%,#06f 90%,#003dd7);
+  font:bold 13px/16px "MS UI Gothic","MS PGothic",Tahoma,"Meiryo UI","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
+  text-shadow:1px 1px #0f1089}
+body[data-theme="xp"] :is(#titlebar,#monitorTitlebar,#devTitlebar) .ticon{width:16px;height:16px;flex:none;margin-right:3px}
+body[data-theme="xp"] :is(#titlebar,#monitorTitlebar,#devTitlebar) .ttitle{flex:1;min-width:0}
+body[data-theme="xp"] :is(#window,#devWindow) .wbtn,
+body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn{
+  box-sizing:border-box;flex:none;width:21px;height:21px;display:grid;place-content:center;
+  margin:0;padding:0;border:1px solid #fff;border-radius:3px;opacity:1;filter:none;
+  background:radial-gradient(circle at 25% 20%,#9ab8ff,#3c6ff0 38%,#2355d8 72%,#3d7bf4);
+  box-shadow:inset -1px -1px 2px rgba(0,0,40,.35);color:#fff;text-shadow:none;
+  -webkit-text-stroke:.4px currentColor;
+  font:bold 13px/15px "MS UI Gothic",Tahoma,sans-serif}
+body[data-theme="xp"] :is(#window,#devWindow) .wbtn:has(+ .wbtn + .wbtn.close),
+body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn:has(+ .wbtn + .wbtn.close){
+  place-content:end start;padding:0 0 4px 3px;line-height:10px}
+body[data-theme="xp"] :is(#window,#devWindow) .wbtn:has(+ .wbtn.close),
+body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn:has(+ .wbtn.close){font-size:14px}
+body[data-theme="xp"] :is(#window,#devWindow) .wbtn.close,
+body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn.close{
+  font-size:12px;background:radial-gradient(circle at 25% 20%,#f4b7a3,#e5714a 38%,#c94120 72%,#e4673f)}
+body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow).wm-inactive{
+  --f1:#7a96df;--f2:#7a96df;--f3:#7a96df;--cap:#7a96df;box-shadow:1px 1px 5px rgba(0,0,0,.25)}
+body[data-theme="xp"] :is(#window,#devWindow).wm-inactive :is(#titlebar,#devTitlebar),
+body[data-theme="xp"] #monitorWindow:not(.rpg).wm-inactive #monitorTitlebar{
+  background:linear-gradient(#9db9eb,#7a96df 15%,#7a96df 85%,#6b86d0);color:#d8e4f8;text-shadow:none}
+body[data-theme="xp"] :is(#window,#devWindow).wm-inactive .wbtn,
+body[data-theme="xp"] #monitorWindow:not(.rpg).wm-inactive .wbtn{
+  opacity:1;color:#eef3ff;box-shadow:none;
+  background:radial-gradient(circle at 25% 20%,#bccdf4,#829ee3 45%,#7290da)}
+body[data-theme="xp"] :is(#window,#devWindow).wm-inactive .wbtn.close,
+body[data-theme="xp"] #monitorWindow:not(.rpg).wm-inactive .wbtn.close{
+  background:radial-gradient(circle at 25% 20%,#dcc0c6,#b98790 45%,#ae7883)}
+body[data-theme="xp"] :is(#window,#devWindow) .wbtn:hover,
+body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn:hover{
+  filter:none;color:#fff;background:radial-gradient(circle at 25% 20%,#c4d8ff,#5b8dff 38%,#3470f0 72%,#62a0ff)}
+body[data-theme="xp"] :is(#window,#devWindow) .wbtn.close:hover,
+body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn.close:hover{
+  background:radial-gradient(circle at 25% 20%,#ffd2c2,#ff8c62 38%,#e8552c 72%,#ff8a5c)}
+body[data-theme="xp"] :is(#window,#devWindow) .wbtn:active,
+body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn:active{
+  background:linear-gradient(135deg,#123a9c,#2457cf 55%,#3d72e6);box-shadow:inset 1px 1px 3px rgba(0,0,40,.6)}
+body[data-theme="xp"] :is(#window,#devWindow) .wbtn.close:active,
+body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn.close:active{
+  background:linear-gradient(135deg,#8a2a12,#bd431f 55%,#d65f37)}
+body[data-theme="xp"] :is(#window,#devWindow) .wbtn:focus-visible,
+body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn:focus-visible{outline:1px dotted #fff;outline-offset:-4px}
+body[data-theme="xp"].wm-dragging :is(#window,#monitorWindow,#devWindow){box-shadow:1px 1px 3px rgba(0,0,0,.3)}
+body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow).maximized{
+  border:0;border-radius:0;box-shadow:none;background:#ece9d8}
+body[data-theme="xp"] :is(#window,#devWindow).maximized :is(#titlebar,#devTitlebar),
+body[data-theme="xp"] #monitorWindow:not(.rpg).maximized #monitorTitlebar{border-radius:0}
+body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow).maximized .wm-rz{display:none}
+body[data-theme="xp"] .wm-menu{
+  background:#fff;border:1px solid #aca899;border-radius:0;padding:2px;
+  box-shadow:2px 2px 3px rgba(0,0,0,.35);color:#000;text-shadow:none;
+  font:12px/16px "MS UI Gothic","MS PGothic",Tahoma,sans-serif}
+body[data-theme="xp"] .wm-menu button{padding:3px 18px 3px 24px;border-radius:0}
+body[data-theme="xp"] .wm-menu button:hover:not(:disabled),
+body[data-theme="xp"] .wm-menu button.sel{background:#316ac5;color:#fff}
+body[data-theme="xp"] .wm-menu button:disabled{color:#aca899}
+body[data-theme="xp"] .wm-menu .sep{height:1px;margin:3px 2px;background:#aca899;box-shadow:none}
+body[data-theme="xp"] #wmSnapPrev{
+  box-sizing:border-box;background:transparent;border:1px dotted #000;
+  outline:1px dotted #fff;outline-offset:-2px;border-radius:0;box-shadow:none}
+body[data-theme="xp"] #wmAltTab{
+  background:#ece9d8;border:3px solid #0855dd;border-radius:0;
+  box-shadow:2px 3px 10px rgba(0,0,0,.4);
+  -webkit-backdrop-filter:none;backdrop-filter:none;color:#000;text-shadow:none}
+body[data-theme="xp"] #wmAltTab .at-item{border-radius:0;color:#000}
+body[data-theme="xp"] #wmAltTab .at-item.sel{
+  background:transparent;border-color:transparent;outline:2px solid #0a246a;outline-offset:-2px}
 </style>
 </head>
 <body data-theme="xp">
@@ -973,6 +1161,7 @@ const GLYPH = {
   gh: '<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="#24292f"/><path d="M24 11a13 13 0 0 0-4.1 25.3c.65.12.88-.28.88-.62v-2.2c-3.6.78-4.36-1.74-4.36-1.74-.59-1.5-1.44-1.9-1.44-1.9-1.18-.8.09-.79.09-.79 1.3.09 1.99 1.34 1.99 1.34 1.16 1.98 3.03 1.41 3.77 1.08.12-.84.45-1.41.82-1.74-2.88-.32-5.9-1.44-5.9-6.4 0-1.42.5-2.57 1.34-3.48-.14-.33-.58-1.65.12-3.44 0 0 1.09-.35 3.58 1.33a12.4 12.4 0 0 1 6.52 0c2.48-1.68 3.57-1.33 3.57-1.33.7 1.79.26 3.11.13 3.44.83.91 1.33 2.06 1.33 3.48 0 4.97-3.03 6.07-5.92 1.44.47.4.88 1.19.88 2.4v3.56c0 .34.23.75.89.62A13 13 0 0 0 24 11z" fill="#fff"/></svg>'
 };
 GLYPH.monitor = '<svg viewBox="0 0 48 48"><rect x="5" y="7" width="38" height="28" rx="3" fill="#123a5c" stroke="#0b2440" stroke-width="2"/><path d="M9 27l7-8 5 5 7-10 5 6 6-4" fill="none" stroke="#7ee787" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 31h30" stroke="#2e86c4" stroke-width="2"/><path d="M19 41h10M24 35v6" stroke="#5a6b7a" stroke-width="3.4" stroke-linecap="round"/></svg>';
+GLYPH.omoide = '<svg viewBox="0 0 48 48"><path d="M14 5h20v38l-10-8-10 8z" fill="#e08a4c" stroke="#a85a24" stroke-width="2" stroke-linejoin="round"/><path d="M19 13h10" stroke="#fff7ea" stroke-width="3" stroke-linecap="round"/></svg>';
 GLYPH.dev = '<svg viewBox="0 0 48 48"><rect x="6" y="8" width="36" height="32" rx="4" fill="#123a5c" stroke="#0b2440" stroke-width="2"/><path d="M17 18l-7 6 7 6M31 18l7 6-7 6" stroke="#ffd24d" stroke-width="3.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M27 15l-5 18" stroke="#7ee787" stroke-width="3" stroke-linecap="round"/></svg>';
 $("#titleIcon").innerHTML = GLYPH.home;
 $("#monitorTitleIcon").innerHTML = GLYPH.monitor;
@@ -1167,6 +1356,10 @@ function renderIcons(pages) {
        <span class="glyph" style="display:block">${GLYPH.dev}</span>
        <span class="label">開発者用モード</span>
      </button>` +
+    `<button class="dicon" id="iconOmoide" title="思い出 — スタートページを開く">
+       <span class="glyph" style="display:block">${GLYPH.omoide}</span>
+       <span class="label">思い出</span>
+     </button>` +
     `<button class="dicon" id="iconMonitor" title="PCモニターを開く">
        <span class="glyph" style="display:block">${GLYPH.monitor}</span>
        <span class="label">PCモニター</span>
@@ -1180,6 +1373,8 @@ function renderIcons(pages) {
   if (idv) idv.addEventListener("click", () => openDev());
   const im = $("#iconMonitor");
   if (im) im.addEventListener("click", () => openMonitor());
+  const io = $("#iconOmoide");
+  if (io) io.addEventListener("click", () => window.open("omoide.html", "_blank", "noopener"));
   document.querySelectorAll("[data-icon]").forEach((b) => b.addEventListener("click", () => {
     const r = repos.find((x) => x.name === b.dataset.icon);
     if (r) { markRecent(r.name); window.open(pagesUrl(r), "_blank", "noopener"); }
@@ -5163,7 +5358,20 @@ setInterval(() => { if (!document.hidden) fetchRepos(false); }, 10 * 60 * 1000);
    全ウィンドウ共通: フォーカス/Z順・ドラッグ・8方向リサイズ・最大化/最小化・
    スナップ・システムメニュー・キーボード・配置保存・Aero Shake風 */
 const WM = (() => {
-  const TASK_H = 44, MIN_H = 240, LS = "aoi-wm-v1";
+  const taskHeight = () => document.body.dataset.theme === "xp" ? 30 : 44;
+  let TASK_H = taskHeight();
+  const MIN_H = 240, LS = "aoi-wm-v1";
+  new MutationObserver(() => {
+    const old = TASK_H;
+    TASK_H = taskHeight();
+    if (old === TASK_H) return;
+    for (const id of ["window", "monitorWindow", "devWindow"]) {
+      const w = document.getElementById(id);
+      if (w && Math.abs(parseFloat(w.style.height) - (innerHeight - old)) < 2) {
+        w.style.height = (innerHeight - TASK_H) + "px";
+      }
+    }
+  }).observe(document.body, { attributes: true, attributeFilter: ["data-theme"] });
   const MIN_W = () => Math.min(360, innerWidth - 8);
   const work = () => ({ w: innerWidth, h: innerHeight - TASK_H });
   let active = null, menuEl = null, kbMode = null;
