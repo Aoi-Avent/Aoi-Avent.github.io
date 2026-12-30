@@ -449,32 +449,39 @@ body[data-theme="vista"] .mon-tool h3{color:#14425f}
 .mon-interval-btn[aria-pressed="true"]{background:linear-gradient(180deg,#cfe3ff,#a9c8f5)!important;border-color:#5b83c4!important;font-weight:700}
 .mon-theme-btn[aria-pressed="true"]{background:linear-gradient(180deg,#cfe3ff,#a9c8f5)!important;border-color:#5b83c4!important;font-weight:700}
 
+/* ---------- retro game window ---------- */
+#retroWindow{width:min(1120px,calc(100vw - 90px));height:min(800px,calc(100vh - var(--taskbar-h) - 24px))}
+#retroFrame{flex:1;width:100%;border:0;background:#14171c;min-height:0}
+.dev-play-btn{font:inherit;font-size:11.5px;cursor:pointer;padding:2px 10px;border:1px solid #7f7f7f;border-radius:3px;
+  background:linear-gradient(180deg,#fff,#ecebe5 45%,#ddd8c8)}
+.dev-play-btn:hover{box-shadow:inset 0 0 0 1px #f8c04a}
+
 /* ---------- developer mode window ---------- */
-#devWindow{
+#devWindow,#retroWindow{
   position:absolute;left:50%;top:2.5%;transform:translateX(-50%);z-index:26;
   width:min(1240px,calc(100vw - 130px));height:min(900px,calc(100vh - var(--taskbar-h) - 24px));
   display:none;flex-direction:column;overflow:hidden;
 }
-#devWindow.open{display:flex}
-#devWindow.maximized{left:0!important;top:0!important;transform:none;width:100vw;height:calc(100vh - var(--taskbar-h))}
-body[data-theme="xp"] #devWindow{
+#devWindow.open,#retroWindow.open{display:flex}
+#devWindow.maximized,#retroWindow.maximized{left:0!important;top:0!important;transform:none;width:100vw;height:calc(100vh - var(--taskbar-h))}
+body[data-theme="xp"] #devWindow,body[data-theme="xp"] #retroWindow{
   background:#ece9d8;border:1px solid #0831d9;border-top:none;border-radius:10px 10px 6px 6px;
   box-shadow:3px 6px 24px rgba(0,20,80,.55), inset 0 0 0 1px rgba(255,255,255,.35);
 }
-body[data-theme="vista"] #devWindow{
+body[data-theme="vista"] #devWindow,body[data-theme="vista"] #retroWindow{
   background:rgba(215,232,245,.78);border:1px solid rgba(20,40,60,.55);border-radius:9px;
   box-shadow:0 12px 46px rgba(0,10,30,.6), inset 0 0 0 1px rgba(255,255,255,.65);
   backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);
 }
-#devTitlebar{
+#devTitlebar,#retroTitlebar{
   flex:none;display:flex;align-items:center;gap:7px;padding:6px 7px 6px 10px;
   color:#fff;font-weight:700;font-size:13.5px;cursor:move;user-select:none;touch-action:none;
 }
-body[data-theme="xp"] #devTitlebar{
+body[data-theme="xp"] #devTitlebar,body[data-theme="xp"] #retroTitlebar{
   background:linear-gradient(180deg,#0997ff 0%,#0053ee 8%,#0050ee 40%,#06f 88%,#06f 93%,#005bff 95%,#003dd7 100%);
   border-radius:9px 9px 0 0;text-shadow:1px 1px 2px rgba(0,0,60,.8);
 }
-body[data-theme="vista"] #devTitlebar{
+body[data-theme="vista"] #devTitlebar,body[data-theme="vista"] #retroTitlebar{
   background:linear-gradient(180deg,rgba(255,255,255,.5),rgba(255,255,255,.08) 45%,rgba(0,0,0,.06));
   color:#10222e;text-shadow:0 0 8px #fff,0 0 3px #fff;font-weight:600;
 }
@@ -540,7 +547,7 @@ body[data-theme="vista"] .game-app .modal .box{background:rgba(240,248,255,.96);
 .game-app #g_summary,.game-app #g_status{margin:10px 0 0;color:#444;font-size:13px}
 .dev-empty{color:#666;font-size:13px;line-height:1.8;padding:18px 4px}
 @media (max-width:900px){
-  #devWindow{width:calc(100vw - 12px);top:6px;height:calc(100vh - var(--taskbar-h) - 12px)}
+  #devWindow,#retroWindow{width:calc(100vw - 12px);top:6px;height:calc(100vh - var(--taskbar-h) - 12px)}
   #devSidebar{display:none}
 }
 
@@ -563,15 +570,15 @@ body[data-theme="vista"] .game-app .modal .box{background:rgba(240,248,255,.96);
 @media (prefers-reduced-motion:reduce){.spin{animation:none}}
 
 /* ---------- Windows 標準ウィンドウ挙動 (WM) ---------- */
-#window,#monitorWindow,#devWindow{will-change:left,top,width,height}
-#window.wm-anim,#monitorWindow.wm-anim,#devWindow.wm-anim{transition:left .18s ease,top .18s ease,width .18s ease,height .18s ease,opacity .18s ease,transform .18s ease}
-#window.wm-min,#monitorWindow.wm-min,#devWindow.wm-min{display:none!important}
+#window,#monitorWindow,#devWindow,#retroWindow{will-change:left,top,width,height}
+#window.wm-anim,#monitorWindow.wm-anim,#devWindow.wm-anim,#retroWindow.wm-anim{transition:left .18s ease,top .18s ease,width .18s ease,height .18s ease,opacity .18s ease,transform .18s ease}
+#window.wm-min,#monitorWindow.wm-min,#devWindow.wm-min,#retroWindow.wm-min{display:none!important}
 body[data-theme="xp"] .wm-inactive #titlebar,body[data-theme="xp"] .wm-inactive #monitorTitlebar,body[data-theme="xp"] .wm-inactive #devTitlebar{
   background:linear-gradient(180deg,#b9cbe8 0%,#8ba8d8 8%,#7d9cd2 40%,#7d9cd2 88%,#6f92cb 100%);color:#eef3fc}
 body[data-theme="xp"] .wm-inactive .wbtn{opacity:.75}
 body[data-theme="vista"] .wm-inactive #titlebar,body[data-theme="vista"] .wm-inactive #monitorTitlebar,body[data-theme="vista"] .wm-inactive #devTitlebar{opacity:.72}
 .wm-rz{position:absolute;z-index:60;touch-action:none}
-body.wm-dragging #window,body.wm-dragging #monitorWindow,body.wm-dragging #devWindow{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:2px 4px 10px rgba(0,10,30,.35)!important}
+body.wm-dragging #window,body.wm-dragging #monitorWindow,body.wm-dragging #devWindow,body.wm-dragging #retroWindow{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:2px 4px 10px rgba(0,10,30,.35)!important}
 body.wm-dragging *{cursor:grabbing!important}
 .wm-rz.n{top:0;left:8px;right:8px;height:6px;cursor:n-resize}
 .wm-rz.s{bottom:0;left:8px;right:8px;height:6px;cursor:s-resize}
@@ -716,7 +723,7 @@ body[data-theme="xp"] #sm-foot button:hover{filter:none;
 body[data-theme="xp"] #sm-foot button:active{background:rgba(0,0,0,.2)}
 body[data-theme="xp"] #sm-foot button:focus-visible{outline:1px dotted #fff}
 /* ===== XP Phase3: window frame & operation (Claude案 2026-12-30、Muse検証・実セレクタへ修正) ===== */
-body[data-theme="xp"] :is(#window,#devWindow),body[data-theme="xp"] #monitorWindow{
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow),body[data-theme="xp"] #monitorWindow{
   --f1:#0831d9;--f2:#166aee;--f3:#0855dd;--cap:#0053ee;
   box-sizing:border-box;border:0;padding:0 3px 3px;border-radius:8px 8px 0 0;
   background:
@@ -735,7 +742,7 @@ body[data-theme="xp"] #monitorWindow #monitorTitlebar{
   text-shadow:1px 1px #0f1089}
 body[data-theme="xp"] :is(#titlebar,#monitorTitlebar,#devTitlebar) .ticon{width:16px;height:16px;flex:none;margin-right:3px}
 body[data-theme="xp"] :is(#titlebar,#monitorTitlebar,#devTitlebar) .ttitle{flex:1;min-width:0}
-body[data-theme="xp"] :is(#window,#devWindow) .wbtn,
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow) .wbtn,
 body[data-theme="xp"] #monitorWindow .wbtn{
   box-sizing:border-box;flex:none;width:21px;height:21px;display:grid;place-content:center;
   margin:0;padding:0;border:1px solid #fff;border-radius:3px;opacity:1;filter:none;
@@ -743,46 +750,46 @@ body[data-theme="xp"] #monitorWindow .wbtn{
   box-shadow:inset -1px -1px 2px rgba(0,0,40,.35);color:#fff;text-shadow:none;
   -webkit-text-stroke:.4px currentColor;
   font:bold 13px/15px "MS UI Gothic",Tahoma,sans-serif}
-body[data-theme="xp"] :is(#window,#devWindow) .wbtn:has(+ .wbtn + .wbtn.close),
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow) .wbtn:has(+ .wbtn + .wbtn.close),
 body[data-theme="xp"] #monitorWindow .wbtn:has(+ .wbtn + .wbtn.close){
   place-content:end start;padding:0 0 4px 3px;line-height:10px}
-body[data-theme="xp"] :is(#window,#devWindow) .wbtn:has(+ .wbtn.close),
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow) .wbtn:has(+ .wbtn.close),
 body[data-theme="xp"] #monitorWindow .wbtn:has(+ .wbtn.close){font-size:14px}
-body[data-theme="xp"] :is(#window,#devWindow) .wbtn.close,
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow) .wbtn.close,
 body[data-theme="xp"] #monitorWindow .wbtn.close{
   font-size:12px;background:radial-gradient(circle at 25% 20%,#f4b7a3,#e5714a 38%,#c94120 72%,#e4673f)}
-body[data-theme="xp"] :is(#window,#devWindow).wm-inactive,body[data-theme="xp"] #monitorWindow.wm-inactive{
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow).wm-inactive,body[data-theme="xp"] #monitorWindow.wm-inactive{
   --f1:#7a96df;--f2:#7a96df;--f3:#7a96df;--cap:#7a96df;box-shadow:1px 1px 5px rgba(0,0,0,.25)}
-body[data-theme="xp"] :is(#window,#devWindow).wm-inactive :is(#titlebar,#devTitlebar),
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow).wm-inactive :is(#titlebar,#devTitlebar,#retroTitlebar),
 body[data-theme="xp"] #monitorWindow.wm-inactive #monitorTitlebar{
   background:linear-gradient(#9db9eb,#7a96df 15%,#7a96df 85%,#6b86d0);color:#d8e4f8;text-shadow:none}
-body[data-theme="xp"] :is(#window,#devWindow).wm-inactive .wbtn,
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow).wm-inactive .wbtn,
 body[data-theme="xp"] #monitorWindow.wm-inactive .wbtn{
   opacity:1;color:#eef3ff;box-shadow:none;
   background:radial-gradient(circle at 25% 20%,#bccdf4,#829ee3 45%,#7290da)}
-body[data-theme="xp"] :is(#window,#devWindow).wm-inactive .wbtn.close,
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow).wm-inactive .wbtn.close,
 body[data-theme="xp"] #monitorWindow.wm-inactive .wbtn.close{
   background:radial-gradient(circle at 25% 20%,#dcc0c6,#b98790 45%,#ae7883)}
-body[data-theme="xp"] :is(#window,#devWindow) .wbtn:hover,
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow) .wbtn:hover,
 body[data-theme="xp"] #monitorWindow .wbtn:hover{
   filter:none;color:#fff;background:radial-gradient(circle at 25% 20%,#c4d8ff,#5b8dff 38%,#3470f0 72%,#62a0ff)}
-body[data-theme="xp"] :is(#window,#devWindow) .wbtn.close:hover,
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow) .wbtn.close:hover,
 body[data-theme="xp"] #monitorWindow .wbtn.close:hover{
   background:radial-gradient(circle at 25% 20%,#ffd2c2,#ff8c62 38%,#e8552c 72%,#ff8a5c)}
-body[data-theme="xp"] :is(#window,#devWindow) .wbtn:active,
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow) .wbtn:active,
 body[data-theme="xp"] #monitorWindow .wbtn:active{
   background:linear-gradient(135deg,#123a9c,#2457cf 55%,#3d72e6);box-shadow:inset 1px 1px 3px rgba(0,0,40,.6)}
-body[data-theme="xp"] :is(#window,#devWindow) .wbtn.close:active,
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow) .wbtn.close:active,
 body[data-theme="xp"] #monitorWindow .wbtn.close:active{
   background:linear-gradient(135deg,#8a2a12,#bd431f 55%,#d65f37)}
-body[data-theme="xp"] :is(#window,#devWindow) .wbtn:focus-visible,
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow) .wbtn:focus-visible,
 body[data-theme="xp"] #monitorWindow .wbtn:focus-visible{outline:1px dotted #fff;outline-offset:-4px}
 body[data-theme="xp"].wm-dragging :is(#window,#monitorWindow,#devWindow){box-shadow:1px 1px 3px rgba(0,0,0,.3)}
-body[data-theme="xp"] :is(#window,#devWindow).maximized,body[data-theme="xp"] #monitorWindow.maximized{
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow).maximized,body[data-theme="xp"] #monitorWindow.maximized{
   border:0;padding:0;border-radius:0;box-shadow:none;background:#ece9d8}
-body[data-theme="xp"] :is(#window,#devWindow).maximized :is(#titlebar,#devTitlebar),
+body[data-theme="xp"] :is(#window,#devWindow,#retroWindow).maximized :is(#titlebar,#devTitlebar,#retroTitlebar),
 body[data-theme="xp"] #monitorWindow.maximized #monitorTitlebar{border-radius:0}
-body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow).maximized .wm-rz{display:none}
+body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow,#retroWindow).maximized .wm-rz{display:none}
 body[data-theme="xp"] .wm-menu{
   background:#fff;border:1px solid #aca899;border-radius:0;padding:2px;
   box-shadow:2px 2px 3px rgba(0,0,0,.35);color:#000;text-shadow:none;
@@ -1065,6 +1072,17 @@ body[data-theme="xp"] #devSidebar{font-family:var(--xpF)}
     </div>
   </section>
 
+  <section id="retroWindow" aria-label="レトロゲーム">
+    <div id="retroTitlebar">
+      <span class="ticon" id="retroTitleIcon" style="width:17px;height:17px;flex:none"></span>
+      <span class="ttitle">レトロゲーム — ファミコン / ゲームボーイ / カラー / アドバンス</span>
+      <button class="wbtn" id="retroMinBtn" title="最小化" aria-label="最小化">_</button>
+      <button class="wbtn" id="retroMaxBtn" title="最大化" aria-label="最大化">▢</button>
+      <button class="wbtn close" id="retroCloseBtn" title="閉じる" aria-label="閉じる">✕</button>
+    </div>
+    <iframe id="retroFrame" title="レトロゲーム" allow="autoplay; gamepad; fullscreen"></iframe>
+  </section>
+
   <div id="startmenu" role="menu" aria-label="スタート メニュー">
     <div id="sm-head">
       <img id="smAvatar" alt="" src="https://github.com/Aoi-Avent.png?size=88">
@@ -1079,6 +1097,7 @@ body[data-theme="xp"] #devSidebar{font-family:var(--xpF)}
         <div class="sm-sep"></div>
         <button class="sm-item" id="smMonitor">PCモニター</button>
         <button class="sm-item" id="smDev">開発者用モード</button>
+        <button class="sm-item" id="smRetro">レトロゲーム</button>
         <button class="sm-item" id="smTheme">テーマ切替（XP / Vista）</button>
         <button class="sm-item" id="smRefresh">最新の情報に更新</button>
       </div>
@@ -1099,6 +1118,7 @@ body[data-theme="xp"] #devSidebar{font-family:var(--xpF)}
   <button class="taskbtn active" id="taskWindow"><span class="glyph" id="taskIcon"></span><span>Aoi のスタートページ</span></button>
   <a class="taskbtn" href="https://github.com/Aoi-Avent" target="_blank" rel="noopener" style="text-decoration:none"><span class="glyph" id="taskGhIcon"></span><span>GitHub</span></a>
   <button class="taskbtn" id="taskDev"><span class="glyph" id="taskDevIcon"></span><span>開発者用モード</span></button>
+  <button class="taskbtn" id="taskRetro"><span class="glyph" id="taskRetroIcon"></span><span>レトロゲーム</span></button>
   <button class="taskbtn" id="taskMonitor"><span class="glyph" id="taskMonitorIcon"></span><span>PCモニター</span></button>
   <div id="tray"><span id="trayStats" title="PCモニター（クリックで開く）"></span><div id="clock">--:--<small></small></div></div>
 </footer>
@@ -1159,6 +1179,7 @@ const GLYPH = {
 };
 GLYPH.monitor = '<svg viewBox="0 0 48 48"><rect x="5" y="7" width="38" height="28" rx="3" fill="#123a5c" stroke="#0b2440" stroke-width="2"/><path d="M9 27l7-8 5 5 7-10 5 6 6-4" fill="none" stroke="#7ee787" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 31h30" stroke="#2e86c4" stroke-width="2"/><path d="M19 41h10M24 35v6" stroke="#5a6b7a" stroke-width="3.4" stroke-linecap="round"/></svg>';
 GLYPH.omoide = '<svg viewBox="0 0 48 48"><path d="M14 5h20v38l-10-8-10 8z" fill="#e08a4c" stroke="#a85a24" stroke-width="2" stroke-linejoin="round"/><path d="M19 13h10" stroke="#fff7ea" stroke-width="3" stroke-linecap="round"/></svg>';
+GLYPH.retro = '<svg viewBox="0 0 48 48"><rect x="4" y="15" width="40" height="20" rx="9" fill="#4a44c8" stroke="#2c2870" stroke-width="2"/><path d="M14 21v8M10 25h8" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/><circle cx="34" cy="22" r="3" fill="#f2f2f6"/><circle cx="39" cy="27" r="3" fill="#f2f2f6"/><circle cx="24" cy="25" r="1.8" fill="#7ee85a"/></svg>';
 GLYPH.dev = '<svg viewBox="0 0 48 48"><rect x="6" y="8" width="36" height="32" rx="4" fill="#123a5c" stroke="#0b2440" stroke-width="2"/><path d="M17 18l-7 6 7 6M31 18l7 6-7 6" stroke="#ffd24d" stroke-width="3.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M27 15l-5 18" stroke="#7ee787" stroke-width="3" stroke-linecap="round"/></svg>';
 $("#titleIcon").innerHTML = GLYPH.home;
 $("#monitorTitleIcon").innerHTML = GLYPH.monitor;
@@ -1357,6 +1378,10 @@ function renderIcons(pages) {
        <span class="glyph" style="display:block">${GLYPH.omoide}</span>
        <span class="label">思い出</span>
      </button>` +
+    `<button class="dicon" id="iconRetro" title="レトロゲームを開く">
+       <span class="glyph" style="display:block">${GLYPH.retro}</span>
+       <span class="label">レトロゲーム</span>
+     </button>` +
     `<button class="dicon" id="iconMonitor" title="PCモニターを開く">
        <span class="glyph" style="display:block">${GLYPH.monitor}</span>
        <span class="label">PCモニター</span>
@@ -1370,6 +1395,8 @@ function renderIcons(pages) {
   if (idv) idv.addEventListener("click", () => openDev());
   const im = $("#iconMonitor");
   if (im) im.addEventListener("click", () => openMonitor());
+  const ir = $("#iconRetro");
+  if (ir) ir.addEventListener("click", () => openRetro());
   const io = $("#iconOmoide");
   if (io) io.addEventListener("click", () => window.open("omoide.html", "_blank", "noopener"));
   document.querySelectorAll("[data-icon]").forEach((b) => b.addEventListener("click", () => {
@@ -4960,10 +4987,12 @@ function devRenderGames() {
   if (devGamesMode === "view") devRenderGamesView(); else devRenderGamesManage();
   const bar = document.createElement("div");
   bar.className = "dev-tools";
-  bar.innerHTML = '<button class="tbtn" id="devGamesManageBtn">管理</button><button class="tbtn" id="devGamesViewBtn">閲覧</button>';
+  bar.innerHTML = '<button class="tbtn" id="devGamesManageBtn">管理</button><button class="tbtn" id="devGamesViewBtn">閲覧</button>' +
+    '<button class="tbtn" id="devGamesPlayBtn">🎮 レトロゲームで遊ぶ</button>';
   $("#devBody").prepend(bar);
   $("#devGamesManageBtn").addEventListener("click", () => { devGamesMode = "manage"; devRenderGames(); });
   $("#devGamesViewBtn").addEventListener("click", () => { devGamesMode = "view"; devRenderGames(); });
+  $("#devGamesPlayBtn").addEventListener("click", () => openRetro());
 }
 const DEV_PANELS = [
   { id: "timeline", label: "タイムライン", render: devRenderTimeline },
@@ -5238,6 +5267,7 @@ function devRenderGamesView() {
           ${i.price ? `<span>${i.price.toLocaleString()}円</span>` : ""}
           ${i.surugaya ? `<a href="${esc(i.surugaya)}" target="_blank" rel="noopener">駿河屋</a>` : ""}
           ${i.yahoo ? `<a href="${esc(i.yahoo)}" target="_blank" rel="noopener">ヤフオク</a>` : ""}
+          ${retroSysOf(i.console) ? `<button class="dev-play-btn" data-play-sys="${retroSysOf(i.console)}" data-play-title="${esc(i.title)}">▶ 遊ぶ</button>` : ""}
         </div>
       </article>`).join("")}</div>`
       : '<div class="dev-empty">該当するゲームがありません。</div>');
@@ -5253,6 +5283,8 @@ function devRenderGamesView() {
   $("#devGameConsole").addEventListener("change", (e) => { devGameConsole = e.target.value; devRenderGames(); });
   $("#devGameGenre").addEventListener("change", (e) => { devGameGenre = e.target.value; devRenderGames(); });
   $("#devGameSort").addEventListener("change", (e) => { devGameSort = e.target.value; devRenderGames(); });
+  document.querySelectorAll("[data-play-sys]").forEach((b) =>
+    b.addEventListener("click", () => openRetro(b.dataset.playSys, b.dataset.playTitle)));
 }
 
 /* ---------- ウィンドウ操作 ---------- */
@@ -5307,6 +5339,44 @@ setInterval(tickClock, 15000);
 setInterval(() => { if (!document.hidden) fetchRepos(false); }, 10 * 60 * 1000);
 
 
+/* ---------- レトロゲーム窓 ---------- */
+function retroSysOf(consoleName) {
+  if (!consoleName) return "";
+  if (consoleName.includes("ファミコン")) return "nes";
+  if (consoleName.includes("アドバンス")) return "gba";
+  if (consoleName.includes("ゲームボーイ")) return "gbc";
+  return "";
+}
+let retroOpen = false;
+function openRetro(sys, title) {
+  const frame = $("#retroFrame");
+  const qs = new URLSearchParams({ embed: "1" });
+  if (sys) qs.set("sys", sys);
+  if (title) qs.set("title", title);
+  const src = "retro.html" + (qs.toString() ? "?" + qs.toString() : "");
+  if (!frame.src || (sys && !frame.src.includes("sys=" + sys))) frame.src = src;
+  retroOpen = true;
+  const w = $("#retroWindow");
+  w.classList.add("open"); w.classList.remove("wm-min");
+  $("#taskRetro").classList.add("active");
+  w.dispatchEvent(new Event("pointerdown"));
+}
+function closeRetro() {
+  retroOpen = false;
+  $("#retroWindow").classList.remove("open");
+  $("#taskRetro").classList.remove("active");
+}
+$("#retroCloseBtn").addEventListener("click", closeRetro);
+$("#retroMinBtn").addEventListener("click", closeRetro);
+$("#retroMaxBtn").addEventListener("click", () => $("#retroWindow").classList.toggle("maximized"));
+$("#retroTitlebar").addEventListener("dblclick", (e) => {
+  if (!e.target.closest(".wbtn")) $("#retroWindow").classList.toggle("maximized");
+});
+$("#taskRetro").addEventListener("click", () => retroOpen ? closeRetro() : openRetro());
+$("#smRetro").addEventListener("click", () => { toggleStart(false); openRetro(); });
+$("#retroTitleIcon").innerHTML = GLYPH.retro;
+$("#taskRetroIcon").innerHTML = GLYPH.retro;
+
 /* ================= Windows 標準ウィンドウ挙動 (WM) =================
    全ウィンドウ共通: フォーカス/Z順・ドラッグ・8方向リサイズ・最大化/最小化・
    スナップ・システムメニュー・キーボード・配置保存・Aero Shake風 */
@@ -5318,7 +5388,7 @@ const WM = (() => {
     const old = TASK_H;
     TASK_H = taskHeight();
     if (old === TASK_H) return;
-    for (const id of ["window", "monitorWindow", "devWindow"]) {
+    for (const id of ["window", "monitorWindow", "devWindow", "retroWindow"]) {
       const w = document.getElementById(id);
       if (w && Math.abs(parseFloat(w.style.height) - (innerHeight - old)) < 2) {
         w.style.height = (innerHeight - TASK_H) + "px";
@@ -5340,6 +5410,9 @@ const WM = (() => {
     { id: "dev", el: $("#devWindow"), bar: $("#devTitlebar"), task: $("#taskDev"),
       min: $("#devMinBtn"), max: $("#devMaxBtn"), close: $("#devCloseBtn"), name: "開発者用モード",
       openFn: () => openDev(), closeFn: () => closeDev() },
+    { id: "retro", el: $("#retroWindow"), bar: $("#retroTitlebar"), task: $("#taskRetro"),
+      min: $("#retroMinBtn"), max: $("#retroMaxBtn"), close: $("#retroCloseBtn"), name: "レトロゲーム",
+      openFn: () => openRetro(), closeFn: () => closeRetro() },
   ];
   const W = {};
   defs.forEach((d) => { d.state = "normal"; d.prev = null; d.rect = null; W[d.id] = d; });
@@ -5617,6 +5690,7 @@ const WM = (() => {
     e.stopPropagation();
     if (ic.id === "iconDev") openWin(W.dev);
     else if (ic.id === "iconMonitor") openWin(W.monitor);
+    else if (ic.id === "iconRetro") openWin(W.retro);
     else if (ic.id === "iconOmoide") window.open("omoide.html", "_blank", "noopener");
     else {
       const r = repos.find((x) => x.name === ic.dataset.icon);
@@ -5630,7 +5704,7 @@ const WM = (() => {
 
   /* ---- デスクトップ右クリックメニュー ---- */
   $("#desktop").addEventListener("contextmenu", (e) => {
-    if (e.target.closest("#window,#monitorWindow,#devWindow,#startmenu,.dicon")) return;
+    if (e.target.closest("#window,#monitorWindow,#devWindow,#retroWindow,#startmenu,.dicon")) return;
     e.preventDefault();
     const theme = document.body.dataset.theme;
     showMenu(e.clientX, e.clientY, [
@@ -5644,6 +5718,7 @@ const WM = (() => {
       { sep: true },
       { label: "開発者用モード", fn: () => openWin(W.dev) },
       { label: "PCモニター", fn: () => openWin(W.monitor) },
+      { label: "レトロゲーム", fn: () => openWin(W.retro) },
       { sep: true },
       { label: "テーマ: Windows XP", checked: theme === "xp", fn: () => setTheme("xp") },
       { label: "テーマ: Windows Vista", checked: theme === "vista", fn: () => setTheme("vista") },
@@ -5768,6 +5843,7 @@ const WM = (() => {
 
 render();
 fetchRepos(false);
+if (location.hash === "#retro") WM.openWin(WM.W.retro);
 </script>
 </body>
 </html>
