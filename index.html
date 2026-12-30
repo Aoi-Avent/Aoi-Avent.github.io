@@ -218,8 +218,8 @@ body[data-theme="xp"] #statusbar{border-top:1px solid #d4d0c8}
 @keyframes sp{to{transform:rotate(360deg)}}
 /* ---------- start menu ---------- */
 #startmenu{
-  position:absolute;left:0;bottom:var(--taskbar-h);width:min(430px,96vw);max-height:calc(100vh - var(--taskbar-h) - 12px);
-  display:none;flex-direction:column;overflow:hidden;z-index:30;
+  position:absolute;left:0;bottom:0;width:min(430px,96vw);max-height:calc(100vh - var(--taskbar-h) - 12px);
+  display:none;flex-direction:column;overflow:hidden;z-index:45;
 }
 #startmenu.open{display:flex}
 body[data-theme="xp"] #startmenu{border-radius:10px 10px 0 0;box-shadow:3px -2px 16px rgba(0,20,80,.5);border:1px solid #0831d9;border-bottom:none}
@@ -440,132 +440,12 @@ body[data-theme="vista"] .mon-tool h3{color:#14425f}
 .hist-card h4{margin:0 0 2px;font-size:13px}
 .hist-card .hsub{font-size:11.5px;color:#666;line-height:1.6}
 .hist-card canvas{width:100%;height:84px;display:block;margin-top:5px}
-#monitorWindow.rpg .mon-tool{background:linear-gradient(180deg,rgba(24,36,78,.92),rgba(10,16,40,.95));
-  border:1px solid #c9a227;border-radius:4px;color:#e8e4d2;
-  box-shadow:inset 0 0 0 1px #0a0e1a,inset 0 0 0 2px rgba(201,162,39,.35)}
-#monitorWindow.rpg .mon-tool h3{color:#f3d97b;letter-spacing:.1em}
-#monitorWindow.rpg .tool-status{color:#a9b4d8}
-#monitorWindow.rpg .tool-status .err{color:#ffb3a0}
-#monitorWindow.rpg .tool-bar select,#monitorWindow.rpg .tool-bar input{background:#05070f;border-color:#5a4a14;color:#e8e4d2}
-#monitorWindow.rpg .tool-btn[aria-pressed="true"]{background:linear-gradient(180deg,#7a5c00,#5a3d00);border-color:#f0a500;color:#ffe9a8}
-#monitorWindow.rpg .mon-crumbs button{background:linear-gradient(180deg,#2a3a6e,#141f42);border:1px solid #c9a227;color:#f3d97b;border-radius:2px}
-#monitorWindow.rpg .mon-crumbs button.cur{background:linear-gradient(180deg,#7a5c00,#5a3d00);color:#ffe9a8}
-#monitorWindow.rpg .mon-crumbs .sep{color:#8fa0cc}
-#monitorWindow.rpg #monTreemapWrap{border-color:#c9a227;background:#070b1c}
-#monitorWindow.rpg .tm-empty{color:#a9b4d8}
-#monitorWindow.rpg .search-wrap{border-color:rgba(201,162,39,.5)}
-#monitorWindow.rpg .search-wrap td,#monitorWindow.rpg .search-wrap th{border-top:1px dotted rgba(201,162,39,.35)}
-#monitorWindow.rpg .search-wrap th{background:#101a3d;color:#8fa0cc}
-#monitorWindow.rpg .search-wrap .spath{color:#8fa0cc}
-#monitorWindow.rpg .copy-btn{background:linear-gradient(180deg,#2a3a6e,#141f42);border:1px solid #c9a227;color:#f3d97b;border-radius:2px}
-#monitorWindow.rpg .hist-card{background:rgba(10,16,40,.8);border-color:rgba(201,162,39,.55)}
-#monitorWindow.rpg .hist-card .hsub{color:#a9b4d8}
-#monitorWindow.rpg .mon-alert.warn{background:#5a3d00;border-color:#f0a500;color:#ffe9a8}
-#monitorWindow.rpg .mon-alert.crit{background:#4a1018;border-color:#e04a2e;color:#ffc9c9;box-shadow:0 0 14px rgba(224,74,46,.45)}
 #trayStats{font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
 @media (max-width:900px){
   #monitorWindow{width:calc(100vw - 12px);top:6px;height:calc(100vh - var(--taskbar-h) - 12px)}
   #trayStats{display:none}
   .dgrid{grid-template-columns:repeat(2,1fr)}
 }
-/* ---------- PCモニター RPGテーマ ---------- */
-#monitorWindow.rpg{
-  background:#0a0e1a;border:2px solid #c9a227;border-radius:6px;
-  box-shadow:0 0 0 3px #1a1405,0 0 0 5px #8a6d1c,0 18px 50px rgba(0,0,0,.75),inset 0 0 60px rgba(20,30,80,.55);
-  font-family:"Yu Mincho","Hiragino Mincho ProN","MS PMincho",serif;
-}
-#monitorWindow.rpg #monitorTitlebar{
-  background:linear-gradient(180deg,#1c2a52,#0d1530 55%,#080d20);
-  color:#f3d97b;border-radius:4px 4px 0 0;border-bottom:1px solid #c9a227;
-  text-shadow:0 0 8px rgba(243,217,123,.55),1px 1px 2px #000;letter-spacing:.08em;
-}
-#monitorWindow.rpg .wbtn{
-  background:linear-gradient(180deg,#2a3a6e,#141f42);border:1px solid #c9a227;color:#f3d97b;border-radius:2px;
-}
-#monitorWindow.rpg .wbtn.close{background:linear-gradient(180deg,#7a2430,#4a1018);color:#ffd9d9}
-#monitorWindow.rpg #monitorBody{
-  border:1px solid #5a4a14;color:#e8e4d2;
-  background:
-    radial-gradient(2px 2px at 12% 18%,rgba(255,255,255,.5),transparent 60%),
-    radial-gradient(1.5px 1.5px at 78% 9%,rgba(255,255,255,.45),transparent 60%),
-    radial-gradient(2px 2px at 88% 42%,rgba(255,255,255,.35),transparent 60%),
-    radial-gradient(1.5px 1.5px at 34% 66%,rgba(255,255,255,.3),transparent 60%),
-    radial-gradient(120% 90% at 50% 0%,#1b2a5e 0%,#0d1533 45%,#070b1c 100%);
-}
-#monitorWindow.rpg .mon-head h1{color:#f3d97b;text-shadow:0 0 12px rgba(243,217,123,.4);letter-spacing:.12em}
-#monitorWindow.rpg .mon-head h1::before{content:"◆ ";color:#c9a227;font-size:.72em;vertical-align:2px}
-#monitorWindow.rpg .mon-head .sub{color:#a9b4d8}
-#monitorWindow.rpg .mon-status{border:1px solid #c9a227;border-radius:2px;background:#141f42;color:#f3d97b}
-#monitorWindow.rpg .mon-status.online{background:#14532d;color:#b7f0c2;border-color:#3c9a3c}
-#monitorWindow.rpg .mon-status.offline{background:#4a1018;color:#ffc9c9;border-color:#c0392b}
-#monitorWindow.rpg .mon-status.demo{background:#2e1a52;color:#d9c9ff;border-color:#7a4fc9}
-#monitorWindow.rpg .kpi,#monitorWindow.rpg .disk,#monitorWindow.rpg .mon-card{
-  background:linear-gradient(180deg,rgba(24,36,78,.92),rgba(10,16,40,.95));
-  border:1px solid #c9a227;border-radius:4px;
-  box-shadow:inset 0 0 0 1px #0a0e1a,inset 0 0 0 2px rgba(201,162,39,.35),0 4px 14px rgba(0,0,0,.5);
-  color:#e8e4d2;
-}
-#monitorWindow.rpg .kpi .klabel{color:#f3d97b;letter-spacing:.14em}
-#monitorWindow.rpg .kpi .klabel span:last-child{color:#8fa0cc}
-#monitorWindow.rpg .kpi .kval{color:#fff;text-shadow:0 0 10px rgba(120,180,255,.65)}
-#monitorWindow.rpg .kpi .kval small,#monitorWindow.rpg .kpi .ksub{color:#a9b4d8}
-#monitorWindow.rpg .mon-sec{color:#f3d97b;letter-spacing:.14em;text-shadow:0 0 10px rgba(243,217,123,.35)}
-#monitorWindow.rpg .mon-sec::before{content:"◆ ";color:#c9a227;font-size:.75em}
-#monitorWindow.rpg .mon-sec small{color:#8fa0cc}
-#monitorWindow.rpg .mbar{
-  height:14px;border:1px solid #c9a227;border-radius:2px;background:#05070f;
-  box-shadow:inset 0 2px 5px rgba(0,0,0,.9);
-}
-#monitorWindow.rpg .mbar>i{
-  background:
-    repeating-linear-gradient(90deg,transparent 0 9px,rgba(0,0,0,.45) 9px 11px),
-    linear-gradient(180deg,#b7f0c2,#3c9a3c 45%,#1e6b1e);
-  box-shadow:0 0 8px rgba(76,175,80,.7);
-}
-#monitorWindow.rpg .mbar.warn>i{
-  background:
-    repeating-linear-gradient(90deg,transparent 0 9px,rgba(0,0,0,.45) 9px 11px),
-    linear-gradient(180deg,#ffe9a8,#f0a500 45%,#9a6a00);
-  box-shadow:0 0 8px rgba(240,165,0,.7);
-}
-#monitorWindow.rpg .mbar.danger>i{
-  background:
-    repeating-linear-gradient(90deg,transparent 0 9px,rgba(0,0,0,.45) 9px 11px),
-    linear-gradient(180deg,#ffb3a0,#e04a2e 45%,#8a1f10);
-  box-shadow:0 0 10px rgba(224,74,46,.85);
-}
-#monitorWindow.rpg .disk .letter{
-  color:#0a0e1a;background:linear-gradient(180deg,#f3d97b,#c9a227);
-  padding:1px 9px;border-radius:2px;box-shadow:0 0 10px rgba(243,217,123,.45);
-}
-#monitorWindow.rpg .disk .model{color:#cfd8f5}
-#monitorWindow.rpg .disk .cap,#monitorWindow.rpg .disk .stamina{color:#a9b4d8}
-#monitorWindow.rpg .dgrid b{color:#fff}
-#monitorWindow.rpg .dgrid span{color:#8fa0cc}
-#monitorWindow.rpg .dbadge{background:#141f42;color:#cfd8f5;border:1px solid rgba(201,162,39,.6);border-radius:2px}
-#monitorWindow.rpg .dbadge.ok{background:#14532d;color:#b7f0c2;border-color:#3c9a3c}
-#monitorWindow.rpg .dbadge.ng{background:#4a1018;color:#ffc9c9;border-color:#c0392b}
-#monitorWindow.rpg .dbadge.warn{background:#5a3d00;color:#ffe9a8;border-color:#f0a500}
-#monitorWindow.rpg .disk.alert{border-color:#e04a2e;box-shadow:0 0 0 1px #e04a2e,0 0 18px rgba(224,74,46,.5)}
-#monitorWindow.rpg .disk details{color:#cfd8f5}
-#monitorWindow.rpg .disk summary{color:#f3d97b}
-#monitorWindow.rpg .disk td{border-top:1px dotted rgba(201,162,39,.35)}
-#monitorWindow.rpg .disk td:first-child{color:#8fa0cc}
-#monitorWindow.rpg .mon-card h3{color:#f3d97b;letter-spacing:.1em}
-#monitorWindow.rpg .mon-card td,#monitorWindow.rpg .mon-card th{border-top:1px dotted rgba(201,162,39,.35)}
-#monitorWindow.rpg .mon-card th{color:#8fa0cc}
-#monitorWindow.rpg .cores i{background:linear-gradient(180deg,#9fd0ff,#2e86c4);box-shadow:0 0 6px rgba(90,167,236,.7)}
-#monitorWindow.rpg .mon-offline{
-  background:linear-gradient(180deg,rgba(24,36,78,.95),rgba(10,16,40,.97));
-  border:1px solid #c9a227;color:#e8e4d2;border-radius:4px;
-}
-#monitorWindow.rpg .mon-offline h2{color:#f3d97b}
-#monitorWindow.rpg .mon-offline code{background:#05070f;border-color:#5a4a14;color:#b7f0c2}
-#monitorWindow.rpg .mon-offline a{color:#9fd0ff}
-#monitorWindow.rpg .mon-settings{color:#a9b4d8}
-#monitorWindow.rpg .mon-settings input{background:#05070f;border-color:#5a4a14;color:#e8e4d2}
-#monitorWindow.rpg .abtn{background:linear-gradient(180deg,#2a3a6e,#141f42);border:1px solid #c9a227;color:#f3d97b;border-radius:2px}
-#monitorWindow.rpg #statusbar{background:#0a0e1a;color:#a9b4d8;border-top:1px solid #5a4a14!important}
 .mon-interval-btn[aria-pressed="true"]{background:linear-gradient(180deg,#cfe3ff,#a9c8f5)!important;border-color:#5b83c4!important;font-weight:700}
 .mon-theme-btn[aria-pressed="true"]{background:linear-gradient(180deg,#cfe3ff,#a9c8f5)!important;border-color:#5b83c4!important;font-weight:700}
 
@@ -802,7 +682,7 @@ body[data-theme="xp"] #clock{text-align:center;white-space:nowrap}
 body[data-theme="xp"] #clock small{display:none}
 
 /* --- start menu --- */
-body[data-theme="xp"] #startmenu{box-sizing:border-box;left:0;bottom:var(--taskbar-h);
+body[data-theme="xp"] #startmenu{box-sizing:border-box;left:0;bottom:0;z-index:45;
   width:380px;max-width:96vw;border:1px solid #0831d9;border-radius:8px 8px 0 0;
   box-shadow:2px -1px 6px rgba(0,0,0,.35)}
 body[data-theme="xp"] #sm-head{box-sizing:border-box;height:64px;padding:0 6px;
@@ -836,9 +716,9 @@ body[data-theme="xp"] #sm-foot button:hover{filter:none;
 body[data-theme="xp"] #sm-foot button:active{background:rgba(0,0,0,.2)}
 body[data-theme="xp"] #sm-foot button:focus-visible{outline:1px dotted #fff}
 /* ===== XP Phase3: window frame & operation (Claude案 2026-12-30、Muse検証・実セレクタへ修正) ===== */
-body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow){
+body[data-theme="xp"] :is(#window,#devWindow),body[data-theme="xp"] #monitorWindow{
   --f1:#0831d9;--f2:#166aee;--f3:#0855dd;--cap:#0053ee;
-  box-sizing:border-box;border:3px solid transparent;border-top:0;border-radius:8px 8px 0 0;
+  box-sizing:border-box;border:0;padding:0 3px 3px;border-radius:8px 8px 0 0;
   background:
     linear-gradient(0deg,var(--f1) 1px,var(--f2) 0 2px,var(--f3) 0) bottom/100% 3px no-repeat border-box,
     linear-gradient(90deg,var(--f1) 1px,var(--f2) 0 2px,var(--f3) 0) left/3px 100% no-repeat border-box,
@@ -847,7 +727,7 @@ body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow){
     #ece9d8;
   box-shadow:1px 2px 8px rgba(0,0,0,.35);will-change:auto}
 body[data-theme="xp"] :is(#titlebar,#devTitlebar),
-body[data-theme="xp"] #monitorWindow:not(.rpg) #monitorTitlebar{
+body[data-theme="xp"] #monitorWindow #monitorTitlebar{
   box-sizing:border-box;flex:none;height:29px;padding:0 3px;gap:2px;align-items:center;
   border-radius:5px 5px 0 0;color:#fff;white-space:nowrap;overflow:hidden;
   background:linear-gradient(#0997ff,#0053ee 8%,#0050ee 40%,#06f 90%,#003dd7);
@@ -856,7 +736,7 @@ body[data-theme="xp"] #monitorWindow:not(.rpg) #monitorTitlebar{
 body[data-theme="xp"] :is(#titlebar,#monitorTitlebar,#devTitlebar) .ticon{width:16px;height:16px;flex:none;margin-right:3px}
 body[data-theme="xp"] :is(#titlebar,#monitorTitlebar,#devTitlebar) .ttitle{flex:1;min-width:0}
 body[data-theme="xp"] :is(#window,#devWindow) .wbtn,
-body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn{
+body[data-theme="xp"] #monitorWindow .wbtn{
   box-sizing:border-box;flex:none;width:21px;height:21px;display:grid;place-content:center;
   margin:0;padding:0;border:1px solid #fff;border-radius:3px;opacity:1;filter:none;
   background:radial-gradient(circle at 25% 20%,#9ab8ff,#3c6ff0 38%,#2355d8 72%,#3d7bf4);
@@ -864,44 +744,44 @@ body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn{
   -webkit-text-stroke:.4px currentColor;
   font:bold 13px/15px "MS UI Gothic",Tahoma,sans-serif}
 body[data-theme="xp"] :is(#window,#devWindow) .wbtn:has(+ .wbtn + .wbtn.close),
-body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn:has(+ .wbtn + .wbtn.close){
+body[data-theme="xp"] #monitorWindow .wbtn:has(+ .wbtn + .wbtn.close){
   place-content:end start;padding:0 0 4px 3px;line-height:10px}
 body[data-theme="xp"] :is(#window,#devWindow) .wbtn:has(+ .wbtn.close),
-body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn:has(+ .wbtn.close){font-size:14px}
+body[data-theme="xp"] #monitorWindow .wbtn:has(+ .wbtn.close){font-size:14px}
 body[data-theme="xp"] :is(#window,#devWindow) .wbtn.close,
-body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn.close{
+body[data-theme="xp"] #monitorWindow .wbtn.close{
   font-size:12px;background:radial-gradient(circle at 25% 20%,#f4b7a3,#e5714a 38%,#c94120 72%,#e4673f)}
-body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow).wm-inactive{
+body[data-theme="xp"] :is(#window,#devWindow).wm-inactive,body[data-theme="xp"] #monitorWindow.wm-inactive{
   --f1:#7a96df;--f2:#7a96df;--f3:#7a96df;--cap:#7a96df;box-shadow:1px 1px 5px rgba(0,0,0,.25)}
 body[data-theme="xp"] :is(#window,#devWindow).wm-inactive :is(#titlebar,#devTitlebar),
-body[data-theme="xp"] #monitorWindow:not(.rpg).wm-inactive #monitorTitlebar{
+body[data-theme="xp"] #monitorWindow.wm-inactive #monitorTitlebar{
   background:linear-gradient(#9db9eb,#7a96df 15%,#7a96df 85%,#6b86d0);color:#d8e4f8;text-shadow:none}
 body[data-theme="xp"] :is(#window,#devWindow).wm-inactive .wbtn,
-body[data-theme="xp"] #monitorWindow:not(.rpg).wm-inactive .wbtn{
+body[data-theme="xp"] #monitorWindow.wm-inactive .wbtn{
   opacity:1;color:#eef3ff;box-shadow:none;
   background:radial-gradient(circle at 25% 20%,#bccdf4,#829ee3 45%,#7290da)}
 body[data-theme="xp"] :is(#window,#devWindow).wm-inactive .wbtn.close,
-body[data-theme="xp"] #monitorWindow:not(.rpg).wm-inactive .wbtn.close{
+body[data-theme="xp"] #monitorWindow.wm-inactive .wbtn.close{
   background:radial-gradient(circle at 25% 20%,#dcc0c6,#b98790 45%,#ae7883)}
 body[data-theme="xp"] :is(#window,#devWindow) .wbtn:hover,
-body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn:hover{
+body[data-theme="xp"] #monitorWindow .wbtn:hover{
   filter:none;color:#fff;background:radial-gradient(circle at 25% 20%,#c4d8ff,#5b8dff 38%,#3470f0 72%,#62a0ff)}
 body[data-theme="xp"] :is(#window,#devWindow) .wbtn.close:hover,
-body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn.close:hover{
+body[data-theme="xp"] #monitorWindow .wbtn.close:hover{
   background:radial-gradient(circle at 25% 20%,#ffd2c2,#ff8c62 38%,#e8552c 72%,#ff8a5c)}
 body[data-theme="xp"] :is(#window,#devWindow) .wbtn:active,
-body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn:active{
+body[data-theme="xp"] #monitorWindow .wbtn:active{
   background:linear-gradient(135deg,#123a9c,#2457cf 55%,#3d72e6);box-shadow:inset 1px 1px 3px rgba(0,0,40,.6)}
 body[data-theme="xp"] :is(#window,#devWindow) .wbtn.close:active,
-body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn.close:active{
+body[data-theme="xp"] #monitorWindow .wbtn.close:active{
   background:linear-gradient(135deg,#8a2a12,#bd431f 55%,#d65f37)}
 body[data-theme="xp"] :is(#window,#devWindow) .wbtn:focus-visible,
-body[data-theme="xp"] #monitorWindow:not(.rpg) .wbtn:focus-visible{outline:1px dotted #fff;outline-offset:-4px}
+body[data-theme="xp"] #monitorWindow .wbtn:focus-visible{outline:1px dotted #fff;outline-offset:-4px}
 body[data-theme="xp"].wm-dragging :is(#window,#monitorWindow,#devWindow){box-shadow:1px 1px 3px rgba(0,0,0,.3)}
-body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow).maximized{
-  border:0;border-radius:0;box-shadow:none;background:#ece9d8}
+body[data-theme="xp"] :is(#window,#devWindow).maximized,body[data-theme="xp"] #monitorWindow.maximized{
+  border:0;padding:0;border-radius:0;box-shadow:none;background:#ece9d8}
 body[data-theme="xp"] :is(#window,#devWindow).maximized :is(#titlebar,#devTitlebar),
-body[data-theme="xp"] #monitorWindow:not(.rpg).maximized #monitorTitlebar{border-radius:0}
+body[data-theme="xp"] #monitorWindow.maximized #monitorTitlebar{border-radius:0}
 body[data-theme="xp"] :is(#window,#monitorWindow,#devWindow).maximized .wm-rz{display:none}
 body[data-theme="xp"] .wm-menu{
   background:#fff;border:1px solid #aca899;border-radius:0;padding:2px;
@@ -922,6 +802,125 @@ body[data-theme="xp"] #wmAltTab{
 body[data-theme="xp"] #wmAltTab .at-item{border-radius:0;color:#000}
 body[data-theme="xp"] #wmAltTab .at-item.sel{
   background:transparent;border-color:transparent;outline:2px solid #0a246a;outline-offset:-2px}
+/* ===== XP Phase4: controls & app screens (Claude案 2026-12-30、Muse検証・調整) ===== */
+html:has(>body[data-theme="xp"]){
+  --xpF:"MS UI Gothic","MS PGothic",Tahoma,"Meiryo UI","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
+  --xpB:linear-gradient(45deg,transparent 35%,#4d6185 35% 65%,transparent 65%);
+  --xpS:linear-gradient(-45deg,transparent 35%,#4d6185 35% 65%,transparent 65%)}
+body[data-theme="xp"] :is(button,input,select,textarea,#menubar,#sidebar,#statusbar){font-family:var(--xpF)}
+body[data-theme="xp"] #menubar button{font-size:12px;padding:2px 8px;border:1px solid transparent;border-radius:0;background:transparent;color:#000;box-shadow:none}
+body[data-theme="xp"] #menubar button:is(:hover,:focus-visible,[aria-expanded="true"]){background:#316ac5;border-color:#316ac5;color:#fff}
+body[data-theme="xp"] :is(.tbtn,.abtn,#refreshBtn){
+  box-sizing:border-box;min-width:75px;min-height:23px;padding:2px 8px;font-size:12px;line-height:1.3;color:#000;
+  border:1px solid #003c74;border-radius:3px;background:linear-gradient(#fff,#ecebe5 86%,#d6d0c5);box-shadow:none;text-shadow:none}
+body[data-theme="xp"] :is(.tbtn,.abtn,#refreshBtn).primary{
+  box-shadow:inset 0 2px 0 #cee7ff,inset 2px 0 0 #bcd4f6,inset -2px 0 0 #bcd4f6,inset 0 -2px 0 #89ade4}
+body[data-theme="xp"] :is(.tbtn,.abtn,#refreshBtn):hover{
+  border-color:#003c74;box-shadow:inset 0 2px 0 #fff0cf,inset 2px 0 0 #fbc761,inset -2px 0 0 #fbc761,inset 0 -2px 0 #e59700}
+body[data-theme="xp"] :is(.tbtn,.abtn,#refreshBtn)[aria-pressed="true"]{
+  background:#e6e5de;box-shadow:inset 1px 1px 3px #8a887a}
+body[data-theme="xp"] :is(.tbtn,.abtn,#refreshBtn):active{
+  background:linear-gradient(#cdcac3,#e3e3db 12%,#f2f2f1);box-shadow:inset 1px 1px 2px #9d9b8f}
+body[data-theme="xp"] :is(.tbtn,.abtn,#refreshBtn):focus-visible{outline:1px dotted #000;outline-offset:-4px}
+body[data-theme="xp"] :is(.tbtn,.abtn,#refreshBtn):is(:disabled,[aria-disabled="true"]){
+  color:#a1a192;border-color:#c9c7ba;background:#f5f4ea;box-shadow:none;cursor:default}
+body[data-theme="xp"] .card :is(.tbtn,.abtn,#refreshBtn),
+body[data-theme="xp"] #toolbar .tbtn{min-width:0}
+body[data-theme="xp"] :is(input:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"],[type="button"],[type="submit"]),select,textarea,#address,#search){
+  box-sizing:border-box;font-size:12px;color:#000;background-color:#fff;border:1px solid #7f9db9;border-radius:0;box-shadow:none;padding:1px 4px}
+body[data-theme="xp"] :is(input:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"],[type="button"],[type="submit"]),select:not([multiple],[size]),#address,#search){height:21px}
+body[data-theme="xp"] :is(input:not([type="checkbox"],[type="radio"],[type="range"]),select,textarea,#address,#search):focus-visible{outline:1px solid #316ac5;outline-offset:0}
+body[data-theme="xp"] :is(input,select,textarea,#address,#search):disabled{color:#a1a192;background-color:#f5f4ea;border-color:#c9c7ba}
+body[data-theme="xp"] :is(select:not([multiple],[size]),#filterbar select){
+  -webkit-appearance:none;appearance:none;padding-right:21px;
+  background-image:var(--xpB),var(--xpS),linear-gradient(#e1eafe,#b0c4f5),linear-gradient(#9ebbef,#9ebbef);
+  background-size:5px 5px,5px 5px,15px 17px,17px 19px;
+  background-position:right 8px center,right 4px center,right 1px center,right 0 center;
+  background-repeat:no-repeat}
+body[data-theme="xp"] input[type="checkbox"]{
+  -webkit-appearance:none;appearance:none;box-sizing:border-box;width:13px;height:13px;flex:none;vertical-align:-2px;
+  border:1px solid #1c5180;border-radius:0;background:linear-gradient(135deg,#dcdcd7,#fff)}
+body[data-theme="xp"] input[type="checkbox"]:hover{box-shadow:inset 0 0 0 2px #f8b330}
+body[data-theme="xp"] input[type="checkbox"]:checked{
+  background:
+    linear-gradient(45deg,transparent 32%,#21a121 32% 68%,transparent 68%) 2px 4px/4px 4px no-repeat,
+    linear-gradient(-45deg,transparent 38%,#21a121 38% 62%,transparent 62%) 4px 2px/6px 6px no-repeat,
+    linear-gradient(135deg,#dcdcd7,#fff)}
+body[data-theme="xp"] input[type="checkbox"]:focus-visible{outline:1px dotted #000;outline-offset:1px}
+body[data-theme="xp"] input[type="checkbox"]:disabled{opacity:.5}
+:where(html:has(>body[data-theme="xp"]),body[data-theme="xp"],body[data-theme="xp"] *)::-webkit-scrollbar{width:17px;height:17px}
+:where(html:has(>body[data-theme="xp"]),body[data-theme="xp"],body[data-theme="xp"] *)::-webkit-scrollbar-track{background:#f6f5f0}
+:where(html:has(>body[data-theme="xp"]),body[data-theme="xp"],body[data-theme="xp"] *)::-webkit-scrollbar-corner{background:#ece9d8}
+:where(html:has(>body[data-theme="xp"]),body[data-theme="xp"],body[data-theme="xp"] *)::-webkit-scrollbar-thumb{
+  min-width:20px;min-height:20px;border:1px solid #fff;border-radius:3px;box-shadow:inset 0 0 0 1px #9cb5ee;
+  background:repeating-linear-gradient(#eef4fe 0 1px,#8cb0f8 1px 2px) center/7px 8px no-repeat,#c1d3fc}
+:where(html:has(>body[data-theme="xp"]),body[data-theme="xp"],body[data-theme="xp"] *)::-webkit-scrollbar-thumb:horizontal{
+  background:repeating-linear-gradient(90deg,#eef4fe 0 1px,#8cb0f8 1px 2px) center/8px 7px no-repeat,#c1d3fc}
+:where(html:has(>body[data-theme="xp"]),body[data-theme="xp"],body[data-theme="xp"] *)::-webkit-scrollbar-button:single-button{
+  display:block;width:17px;height:17px;border:1px solid #fff;border-radius:3px;box-shadow:inset 0 0 0 1px #9cb5ee;background-color:#c1d3fc;background-repeat:no-repeat;background-size:5px 5px}
+:where(html:has(>body[data-theme="xp"]),body[data-theme="xp"],body[data-theme="xp"] *)::-webkit-scrollbar-button:single-button:vertical:decrement{
+  background-image:var(--xpS),var(--xpB);background-position:3px 5px,7px 5px}
+:where(html:has(>body[data-theme="xp"]),body[data-theme="xp"],body[data-theme="xp"] *)::-webkit-scrollbar-button:single-button:vertical:increment{
+  background-image:var(--xpB),var(--xpS);background-position:3px 5px,7px 5px}
+:where(html:has(>body[data-theme="xp"]),body[data-theme="xp"],body[data-theme="xp"] *)::-webkit-scrollbar-button:single-button:horizontal:decrement{
+  background-image:var(--xpS),var(--xpB);background-position:5px 3px,5px 7px}
+:where(html:has(>body[data-theme="xp"]),body[data-theme="xp"],body[data-theme="xp"] *)::-webkit-scrollbar-button:single-button:horizontal:increment{
+  background-image:var(--xpB),var(--xpS);background-position:5px 3px,5px 7px}
+@supports not selector(::-webkit-scrollbar){
+  html:has(>body[data-theme="xp"]),body[data-theme="xp"]{scrollbar-color:#b7caf5 #f6f5f0}}
+body[data-theme="xp"] #explorer{border-color:#919b9c}
+body[data-theme="xp"] #sidebar .panel{background:#d6dff7;border:1px solid #fff;border-radius:5px 5px 0 0;box-shadow:none}
+body[data-theme="xp"] #sidebar .panel h3{color:#215dc6;font-size:12px;font-weight:700;background:linear-gradient(90deg,#fff 40%,#c6d3f7);border-radius:4px 4px 0 0}
+body[data-theme="xp"] #sidebar .side-link{color:#215dc6;text-decoration:none}
+body[data-theme="xp"] #sidebar .side-link:hover{color:#428eff;text-decoration:underline}
+body[data-theme="xp"] #sidebar .side-link.active{font-weight:700}
+body[data-theme="xp"] .card{background:#fff;border:1px solid #d4d0c8;border-radius:3px;box-shadow:none;transition:none}
+body[data-theme="xp"] .card:hover{border-color:#98b5e2;box-shadow:none;transform:none}
+body[data-theme="xp"] .card.selected{border-color:#316ac5;background:#f3f7fd;box-shadow:0 0 0 1px #316ac5}
+body[data-theme="xp"] .card.selected h2{width:fit-content;max-width:100%;padding:1px 4px;background:#316ac5;color:#fff}
+body[data-theme="xp"] .card.selected h2 a{color:inherit}
+body[data-theme="xp"] .chip{border:1px solid #7f9db9;border-radius:3px;background:linear-gradient(#fff,#ecebe5);color:#000;box-shadow:none}
+body[data-theme="xp"] .chip:hover{border-color:#e59700}
+body[data-theme="xp"] .chip[aria-pressed="true"]{background:#c1d2ee;border-color:#316ac5;color:#000;box-shadow:inset 1px 1px 2px #7a96c4}
+body[data-theme="xp"] #statusbar{background:#ece9d8;border-top:1px solid #aca899;padding:2px;gap:2px;font-size:11.5px}
+body[data-theme="xp"] #statusbar>span:not(.spacer):not(:empty){padding:1px 6px;border:1px solid;border-color:#aca899 #fff #fff #aca899}
+body[data-theme="xp"] [role="tooltip"]{background:#ffffe1;color:#000;border:1px solid #000;border-radius:0;padding:2px 4px;font:12px var(--xpF);box-shadow:2px 2px 2px rgba(0,0,0,.25)}
+body[data-theme="xp"] *::selection{background:#316ac5;color:#fff}
+body[data-theme="xp"] :where(a,[tabindex],.chip,.side-link,.pin):focus-visible{outline:1px dotted #000;outline-offset:1px}
+/* ===== XP Phase5: finishing (Claude案 2026-12-30、Muse検証済み) ===== */
+body[data-theme="xp"] :is(button,[role="button"],[role="tab"],[role="menuitem"],label,select,summary,
+  input:is([type="button"],[type="submit"],[type="reset"],[type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"])),
+body[data-theme="xp"] :is(button,[role="button"]) *,
+body[data-theme="xp"] input[type="file"]::file-selector-button{cursor:default!important}
+body[data-theme="xp"] a[href],
+body[data-theme="xp"] a[href] *{cursor:pointer!important}
+body[data-theme="xp"] :is(#titlebar,#devTitlebar),
+body[data-theme="xp"] #monitorWindow #monitorTitlebar,
+body[data-theme="xp"].wm-dragging *{cursor:default!important}
+body[data-theme="xp"] #toast{background:#ffffe1!important;color:#000!important;border:1px solid #000!important;border-radius:7px!important;box-shadow:2px 2px 3px rgba(0,0,0,.35)!important;padding:9px 12px!important;max-width:300px;overflow:visible!important;font:12px/1.5 "MS UI Gothic",Tahoma,sans-serif!important;text-shadow:none!important}
+body[data-theme="xp"] #toast *{color:inherit}
+body[data-theme="xp"] #toast::after{content:"";position:absolute;right:22px;bottom:-6px;width:10px;height:10px;background:#ffffe1;border:solid #000;border-width:0 1px 1px 0;transform:rotate(45deg)}
+body[data-theme="xp"] .game-app .modal{background:transparent!important}
+body[data-theme="xp"] .game-app .modal .box{background:#ece9d8!important;color:#000!important;border:3px solid #0054e3!important;border-radius:8px 8px 0 0!important;box-shadow:3px 4px 10px rgba(0,0,0,.4)!important;padding:12px!important;font-family:"MS UI Gothic",Tahoma,sans-serif;text-shadow:none}
+body[data-theme="xp"] .game-app .modal .box :is(p,li,label,dt,dd,h2,h3,h4){color:inherit}
+body[data-theme="xp"] .game-app .modal .box > :is(h1,h2,h3,h4):first-child{margin:-12px -12px 12px!important;padding:0 8px!important;min-height:29px;line-height:29px;font-size:13px!important;text-align:left;color:#fff!important;text-shadow:1px 1px #0f1089;border-radius:4px 4px 0 0;background:linear-gradient(#0997ff,#0053ee 12%,#0050ee 40%,#06f 88%,#003dd7)!important}
+body[data-theme="xp"] .game-app .modal .box:not(:has(> :is(h1,h2,h3,h4):first-child)){border-top-width:29px!important}
+body[data-theme="xp"] .wm-anim{transition-duration:.12s!important;transition-timing-function:linear!important}
+@media (prefers-reduced-motion:reduce){
+  body[data-theme="xp"] .wm-anim,body[data-theme="xp"] #toast{transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}
+}
+body[data-theme="xp"] hr{height:0;border:0;border-top:1px solid #aca899;border-bottom:1px solid #fff}
+body[data-theme="xp"] :is(button,input,select,textarea,[aria-disabled="true"]):is(:disabled,[aria-disabled="true"]){color:#a1a192!important;text-shadow:none!important;cursor:default!important}
+/* ===== XP review fixes (別Claude評価 2026-12-30) ===== */
+body[data-theme="xp"] .wm-rz.n{height:4px}
+body[data-theme="xp"] .wm-rz.ne{width:6px;height:6px}
+body[data-theme="xp"] .dicon{display:flex;flex-direction:column;justify-content:flex-start;border-color:transparent}
+body[data-theme="xp"] .dicon .glyph{filter:none}
+body[data-theme="xp"] #sm-left .sm-item>span:last-child{min-width:0}
+body[data-theme="xp"] #sm-left small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body[data-theme="xp"] #toast{bottom:8px}
+body[data-theme="xp"] #devSidebar{font-family:var(--xpF)}
+@media (max-width:900px){body[data-theme="xp"] .taskbtn span.glyph{display:block}}
 </style>
 </head>
 <body data-theme="xp">
@@ -1019,8 +1018,6 @@ body[data-theme="xp"] #wmAltTab .at-item.sel{
     <div id="statusbar" style="border-top:1px solid #d4d0c8">
       <span id="monitorStatusText">ローカルエージェントへ接続中…</span>
       <span class="spacer"></span>
-      <button class="mon-theme-btn" id="monitorThemeNormal" aria-pressed="true" style="font:inherit;font-size:11.5px;cursor:pointer;padding:2px 10px;border:1px solid #aca899;border-radius:3px;background:linear-gradient(180deg,#fdfdf8,#ece9d8)">通常UI</button>
-      <button class="mon-theme-btn" id="monitorThemeRpg" aria-pressed="false" style="font:inherit;font-size:11.5px;cursor:pointer;padding:2px 10px;border:1px solid #aca899;border-radius:3px;background:linear-gradient(180deg,#fdfdf8,#ece9d8)">⚔ RPG UI</button>
       <span style="font-size:11.5px">更新</span>
       <button class="mon-interval-btn" data-ms="250" aria-pressed="false" style="font:inherit;font-size:11.5px;cursor:pointer;padding:2px 8px;border:1px solid #aca899;border-radius:3px;background:linear-gradient(180deg,#fdfdf8,#ece9d8)">0.25秒</button>
       <button class="mon-interval-btn" data-ms="500" aria-pressed="true" style="font:inherit;font-size:11.5px;cursor:pointer;padding:2px 8px;border:1px solid #aca899;border-radius:3px;background:linear-gradient(180deg,#fdfdf8,#ece9d8)">0.5秒</button>
@@ -1483,7 +1480,7 @@ async function gStoreSet(obj) {
     await devIdb("readwrite", (st) => st.put(v, "games_" + k)).catch(() => {});
   }
 }
-function devRenderGames() {
+function devRenderGamesManage() {
   $("#devBody").innerHTML = '<div class="game-app">' + GAME_HTML + "</div>";
   if (!gApp) {
     gApp = (() => {
@@ -1856,7 +1853,7 @@ async function addData(){
   if(t) Object.assign(rec, t);
   db.push(rec);
   await save();
-  ["name","reledate","gaming","genre","purchase","shop","yahoo","thumb"].forEach(k => { $(k).value = ""; });
+  ["name","reledate","gaming","genre","purchase","shop","yahoo","thumb"].forEach(k => { $("g_" + k).value = ""; });
   render();
 }
 
@@ -2627,7 +2624,7 @@ async function applyPick(item, c, wantImg){
 // 画像は設定済みでIDもある場合は、検索せずIDからメタだけ取得する。戻り値: "done" | "none" | "skip" | null(ID無し)
 async function metaOnly(d){
   if(d.appid > 0){
-    const det = await fetchSteamDetails(d.appid);
+    const det = await safeSteamDetails(d.appid);
     if(det && det.data){ fillSteamMeta(d, det.data); return "done"; }
     return "none";
   }
@@ -2683,7 +2680,7 @@ async function processOne(d, wantImg, ctx){
   }
   const order = d.gaming === "PC (Steam)" ? ["steam", "igdb", "rawg"] : ["igdb", "rawg"];
   const out = {kind: "none", skipIgdb: false, skipRawg: false};
-  let called = false;
+  let called = false, ok = 0, lastErr = null;
   for(const src of order){
     if(src === "igdb" && !igdbReady()){ out.skipIgdb = true; continue; }
     if(src === "rawg" && !rawgKey()){ out.skipRawg = true; continue; }
@@ -2691,12 +2688,18 @@ async function processOne(d, wantImg, ctx){
     called = true;
     ctx.setSrc(src);
     let res;
-    if(src === "steam"){
-      res = (await searchWithFallback(d.name)).map(c => Object.assign({src: "steam"}, c));
-    }else if(src === "igdb"){
-      res = (await igdbSearchWithFallback(d)).slice(0, 3).map(c => Object.assign({src: "igdb"}, c));
-    }else{
-      res = (await rawgSearchWithFallback(d)).slice(0, 3).map(c => Object.assign({src: "rawg"}, c));
+    try{
+      if(src === "steam"){
+        res = (await searchWithFallback(d.name)).map(c => Object.assign({src: "steam"}, c));
+      }else if(src === "igdb"){
+        res = (await igdbSearchWithFallback(d)).slice(0, 3).map(c => Object.assign({src: "igdb"}, c));
+      }else{
+        res = (await rawgSearchWithFallback(d)).slice(0, 3).map(c => Object.assign({src: "rawg"}, c));
+      }
+      ok++;
+    }catch(e){
+      if(e && (e.auth || e.status === 429)) throw e;
+      console.error(e); lastErr = e; continue;
     }
     if(!res.length) continue;
     if(candMatches(res[0], d)){
@@ -2708,6 +2711,7 @@ async function processOne(d, wantImg, ctx){
     }
     return out;
   }
+  if(!ok && lastErr) throw lastErr;
   return out;
 }
 
@@ -2952,7 +2956,8 @@ async function init(){
 /* ---------- ウィンドウ操作 ---------- */
 const win = $("#window");
 function showWindow() {
-  win.classList.remove("minimized");
+  win.classList.remove("minimized","wm-min");
+  win.dispatchEvent(new Event("pointerdown"));
   $("#taskWindow").classList.add("active");
 }
 function hideWindow() {
@@ -2971,22 +2976,6 @@ $("#titlebar").addEventListener("dblclick", (e) => {
 $("#taskWindow").addEventListener("click", () =>
   win.classList.contains("minimized") ? showWindow() : hideWindow());
 
-let drag = null;
-$("#titlebar").addEventListener("pointerdown", (e) => {
-  if (e.target.closest(".wbtn") || win.classList.contains("maximized")) return;
-  const rect = win.getBoundingClientRect();
-  drag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
-  win.style.left = rect.left + "px";
-  win.style.top = rect.top + "px";
-  win.style.transform = "none";
-  e.currentTarget.setPointerCapture(e.pointerId);
-});
-$("#titlebar").addEventListener("pointermove", (e) => {
-  if (!drag) return;
-  win.style.left = Math.min(Math.max(e.clientX - drag.dx, -win.offsetWidth + 140), innerWidth - 80) + "px";
-  win.style.top = Math.min(Math.max(e.clientY - drag.dy, 0), innerHeight - 90) + "px";
-});
-$("#titlebar").addEventListener("pointerup", () => { drag = null; });
 
 /* ---------- スタートメニュー ---------- */
 const sm = $("#startmenu"), startBtn = $("#startbtn");
@@ -2999,6 +2988,9 @@ startBtn.addEventListener("click", (e) => { e.stopPropagation(); toggleStart(); 
 document.addEventListener("click", (e) => {
   if (!sm.contains(e.target)) toggleStart(false);
 });
+document.addEventListener("pointerdown", (e) => {
+  if (!sm.contains(e.target) && !startBtn.contains(e.target)) toggleStart(false);
+}, true);
 $("#smClose").addEventListener("click", () => toggleStart(false));
 $("#smRefresh").addEventListener("click", () => { toggleStart(false); fetchRepos(true); });
 
@@ -3049,8 +3041,8 @@ document.addEventListener("keydown", (e) => {
 const MONITOR_DEFAULT_URL = "http://127.0.0.1:17321/api/metrics";
 let monitorUrl = store.get("aoi-monitor-url", MONITOR_DEFAULT_URL);
 let monitorOpen = false, monitorDemo = false, monitorOnline = false;
-let monitorTheme = store.get("aoi-monitor-theme", "normal") === "rpg" ? "rpg" : "normal";
-const rpg = () => monitorTheme === "rpg";
+const monitorTheme = "normal";
+const rpg = () => false;
 let monitorData = null, monitorTick = 0, monitorFetching = false;
 let monitorLastOk = 0, monitorFailures = 0;
 let monitorIntervalMs = [250, 500, 1000, 2000].includes(Number(store.get("aoi-monitor-interval", 500)))
@@ -4055,7 +4047,7 @@ function toolsLoadAll() {
 function bindTools() {
   const n = monTools.node, q = (s) => n.querySelector(s);
   q("#monDriveSel").addEventListener("change", (e) => {
-    monTools.diskmap.drive = e.target.value;
+    monTools.diskmap.drive = e.target.value; e.target.blur();
     monTools.diskmap.data = null; monTools.diskmap.path = [];
     loadDiskmap(false);
   });
@@ -4116,7 +4108,7 @@ function bindTools() {
   }));
   q("#monHistoryReload").addEventListener("click", loadHistory);
   q("#monFileRootSel").addEventListener("change", (e) => {
-    monTools.files.root = e.target.value;
+    monTools.files.root = e.target.value; e.target.blur();
     monTools.files.path = "";
     loadFiles();
   });
@@ -4837,7 +4829,7 @@ async function pollMonitor(force) {
     monitorLastOk = Date.now();
     monitorFailures = 0;
     if (monitorOpen) {
-      const focused = document.activeElement && ["monitorUrlInput", "monSearchInput", "monitorPasswordInput"].includes(document.activeElement.id);
+      const focused = document.activeElement && ["monitorUrlInput", "monSearchInput", "monitorPasswordInput", "monDriveSel", "monFileRootSel"].includes(document.activeElement.id);
       if (monitorData.timestamp && monitorData.timestamp === monRenderedTs && !force && !wasOffline) {
         /* 同じスナップショット: 再描画も履歴追加もせず、鮮度だけ更新する */
         const age = monitorData.agent && monitorData.agent.snapshotAgeMs;
@@ -4886,11 +4878,12 @@ async function pollMonitor(force) {
 const monWin = $("#monitorWindow");
 function openMonitor() {
   monitorOpen = true;
-  monWin.classList.add("open");
+  monWin.classList.add("open"); monWin.classList.remove("wm-min");
   $("#taskMonitor").classList.add("active");
   if (monitorData && monitorOnline) { renderMonitor(monitorData, monitorDemo ? "demo" : "online"); monRenderedTs = monitorData.timestamp || null; }
   toolsOnOpen();
   pollMonitor(true);
+  monWin.dispatchEvent(new Event("pointerdown"));
 }
 function closeMonitor() {
   monitorOpen = false;
@@ -4917,45 +4910,7 @@ $("#monitorDemoBtn").addEventListener("click", (e) => {
   resetTools();
   pollMonitor(true);
 });
-let monDrag = null;
-$("#monitorTitlebar").addEventListener("pointerdown", (e) => {
-  if (e.target.closest(".wbtn") || monWin.classList.contains("maximized")) return;
-  const rect = monWin.getBoundingClientRect();
-  monDrag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
-  monWin.style.left = rect.left + "px";
-  monWin.style.top = rect.top + "px";
-  monWin.style.transform = "none";
-  e.currentTarget.setPointerCapture(e.pointerId);
-});
-$("#monitorTitlebar").addEventListener("pointermove", (e) => {
-  if (!monDrag) return;
-  monWin.style.left = Math.min(Math.max(e.clientX - monDrag.dx, -monWin.offsetWidth + 140), innerWidth - 80) + "px";
-  monWin.style.top = Math.min(Math.max(e.clientY - monDrag.dy, 0), innerHeight - 90) + "px";
-});
-$("#monitorTitlebar").addEventListener("pointerup", () => { monDrag = null; });
 
-function applyMonitorTheme() {
-  monWin.classList.toggle("rpg", rpg());
-  $("#monitorThemeNormal").setAttribute("aria-pressed", String(!rpg()));
-  $("#monitorThemeRpg").setAttribute("aria-pressed", String(rpg()));
-  document.querySelector("#monitorTitlebar .ttitle").textContent = rpg()
-    ? "⚔ ステータス画面 — ストレージ / CPU / GPU / メモリ / ネットワーク"
-    : "PCモニター — ストレージ / CPU / GPU / メモリ / ネットワーク";
-}
-function setMonitorTheme(name) {
-  monitorTheme = name === "rpg" ? "rpg" : "normal";
-  store.set("aoi-monitor-theme", monitorTheme);
-  applyMonitorTheme();
-  monDetailHtml = "";
-  if (monTools.node) {
-    monTools.node.innerHTML = toolsHtml(); bindTools(); monTools.drivesKey = "";
-    updateDiskmapUI(); updateSearchUI(); updateHistoryUI(); updateFilesUI();
-  }
-  if (monitorOpen) pollMonitor(true);
-}
-$("#monitorThemeNormal").addEventListener("click", () => setMonitorTheme("normal"));
-$("#monitorThemeRpg").addEventListener("click", () => setMonitorTheme("rpg"));
-applyMonitorTheme();
 
 function applyMonitorInterval() {
   document.querySelectorAll(".mon-interval-btn").forEach((b) =>
@@ -4977,8 +4932,7 @@ applyMonitorInterval();
     await new Promise((r) => setTimeout(r, Math.max(30, wait - (Date.now() - started))));
   }
 })();
-if (["#monitor", "#monitor-demo", "#monitor-rpg", "#monitor-demo-rpg"].includes(location.hash)) {
-  if (location.hash.includes("rpg")) setMonitorTheme("rpg");
+if (["#monitor", "#monitor-demo"].includes(location.hash)) {
   if (location.hash.includes("demo")) {
     monitorDemo = true;
     $("#monitorDemoBtn").textContent = "実機表示に戻る";
@@ -5001,6 +4955,16 @@ let devOpen = false, devData = null, devPanel = "timeline", devState = "未取�
 let devTlQuery = "", devTlMonth = "";
 let devGameQuery = "", devGameConsole = "", devGameGenre = "", devGameSort = "title";
 
+let devGamesMode = "manage";
+function devRenderGames() {
+  if (devGamesMode === "view") devRenderGamesView(); else devRenderGamesManage();
+  const bar = document.createElement("div");
+  bar.className = "dev-tools";
+  bar.innerHTML = '<button class="tbtn" id="devGamesManageBtn">管理</button><button class="tbtn" id="devGamesViewBtn">閲覧</button>';
+  $("#devBody").prepend(bar);
+  $("#devGamesManageBtn").addEventListener("click", () => { devGamesMode = "manage"; devRenderGames(); });
+  $("#devGamesViewBtn").addEventListener("click", () => { devGamesMode = "view"; devRenderGames(); });
+}
 const DEV_PANELS = [
   { id: "timeline", label: "タイムライン", render: devRenderTimeline },
   { id: "projects", label: "進行中プロジェクト", render: devRenderProjects },
@@ -5162,7 +5126,7 @@ function devRender() {
 function devRenderTimeline() {
   const days = (devData.timeline || []).slice().reverse();
   const months = [...new Set(days.map((d) => d.date.slice(0, 7)))];
-  const q = devTlQuery.toLowerCase();
+  const q = devTlQuery.trim().toLowerCase();
   const filtered = days
     .filter((d) => !devTlMonth || d.date.startsWith(devTlMonth))
     .map((d) => ({ date: d.date, items: q ? d.items.filter((i) => i.text.toLowerCase().includes(q)) : d.items }))
@@ -5184,8 +5148,10 @@ function devRenderTimeline() {
       : '<div class="dev-empty">該当する記録がありません。</div>') +
     (filtered.length > shown.length ? `<div class="dev-empty">古い記録は年月フィルタで絞り込んでください（全${filtered.length}日分）。</div>` : "");
   const si = $("#devTlSearch");
-  si.addEventListener("input", () => {
-    devTlQuery = si.value.trim();
+  si.addEventListener("compositionend", () => si.dispatchEvent(new Event("input")));
+  si.addEventListener("input", (e) => {
+    if (e.isComposing) return;
+    devTlQuery = si.value;
     const pos = si.selectionStart;
     devRenderTimeline();
     const n = $("#devTlSearch"); n.focus(); n.setSelectionRange(pos, pos);
@@ -5227,12 +5193,12 @@ function devRenderWorks(key) {
 }
 
 
-function devRenderGames() {
+function devRenderGamesView() {
   const g = devData.games || { items: [], stats: {} };
   const items = g.items || [], st = g.stats || {};
   const consoles = [...new Set(items.map((i) => i.console).filter(Boolean))].sort();
   const genres = [...new Set(items.map((i) => i.genre).filter(Boolean))].sort();
-  const q = devGameQuery.toLowerCase();
+  const q = devGameQuery.trim().toLowerCase();
   let list = items.filter((i) =>
     (!q || i.title.toLowerCase().includes(q)) &&
     (!devGameConsole || i.console === devGameConsole) &&
@@ -5276,8 +5242,10 @@ function devRenderGames() {
       </article>`).join("")}</div>`
       : '<div class="dev-empty">該当するゲームがありません。</div>');
   const si = $("#devGameSearch");
-  si.addEventListener("input", () => {
-    devGameQuery = si.value.trim();
+  si.addEventListener("compositionend", () => si.dispatchEvent(new Event("input")));
+  si.addEventListener("input", (e) => {
+    if (e.isComposing) return;
+    devGameQuery = si.value;
     const pos = si.selectionStart;
     devRenderGames();
     const n = $("#devGameSearch"); n.focus(); n.setSelectionRange(pos, pos);
@@ -5291,10 +5259,11 @@ function devRenderGames() {
 const devWin = $("#devWindow");
 function openDev() {
   devOpen = true;
-  devWin.classList.add("open");
+  devWin.classList.add("open"); devWin.classList.remove("wm-min");
   $("#taskDev").classList.add("active");
   devRender();
   devFetchData(false);
+  devWin.dispatchEvent(new Event("pointerdown"));
 }
 function closeDev() {
   devOpen = false;
@@ -5311,22 +5280,6 @@ $("#taskDev").addEventListener("click", () => devOpen ? closeDev() : openDev());
 $("#sideDev").addEventListener("click", openDev);
 $("#smDev").addEventListener("click", () => { toggleStart(false); openDev(); });
 $("#devRefresh").addEventListener("click", () => devFetchData(true));
-let devDrag = null;
-$("#devTitlebar").addEventListener("pointerdown", (e) => {
-  if (e.target.closest(".wbtn") || devWin.classList.contains("maximized")) return;
-  const rect = devWin.getBoundingClientRect();
-  devDrag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
-  devWin.style.left = rect.left + "px";
-  devWin.style.top = rect.top + "px";
-  devWin.style.transform = "none";
-  e.currentTarget.setPointerCapture(e.pointerId);
-});
-$("#devTitlebar").addEventListener("pointermove", (e) => {
-  if (!devDrag) return;
-  devWin.style.left = Math.min(Math.max(e.clientX - devDrag.dx, -devWin.offsetWidth + 140), innerWidth - 80) + "px";
-  devWin.style.top = Math.min(Math.max(e.clientY - devDrag.dy, 0), innerHeight - 90) + "px";
-});
-$("#devTitlebar").addEventListener("pointerup", () => { devDrag = null; });
 
 $("#devTitleIcon").innerHTML = GLYPH.dev;
 $("#taskDevIcon").innerHTML = GLYPH.dev;
@@ -5664,6 +5617,7 @@ const WM = (() => {
     e.stopPropagation();
     if (ic.id === "iconDev") openWin(W.dev);
     else if (ic.id === "iconMonitor") openWin(W.monitor);
+    else if (ic.id === "iconOmoide") window.open("omoide.html", "_blank", "noopener");
     else {
       const r = repos.find((x) => x.name === ic.dataset.icon);
       if (r) { markRecent(r.name); window.open(pagesUrl(r), "_blank", "noopener"); }
@@ -5786,7 +5740,7 @@ const WM = (() => {
   defs.forEach((d) => {
     const s = saved[d.id];
     const r0 = rectOf(d);
-    const fallback = r0.width > 50 ? r0
+    const fallback = r0.w > 50 ? r0
       : { x: Math.max(0, (innerWidth - Math.min(1240, innerWidth - 130)) / 2), y: innerHeight * .025,
           w: Math.min(1240, innerWidth - 130), h: Math.min(900, work().h - 24) };
     applyRect(d, clampRect(s && s.rect ? { ...s.rect } : fallback));
