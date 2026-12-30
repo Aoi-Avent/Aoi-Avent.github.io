@@ -568,6 +568,74 @@ body[data-theme="vista"] .mon-tool h3{color:#14425f}
 #monitorWindow.rpg #statusbar{background:#0a0e1a;color:#a9b4d8;border-top:1px solid #5a4a14!important}
 .mon-interval-btn[aria-pressed="true"]{background:linear-gradient(180deg,#cfe3ff,#a9c8f5)!important;border-color:#5b83c4!important;font-weight:700}
 .mon-theme-btn[aria-pressed="true"]{background:linear-gradient(180deg,#cfe3ff,#a9c8f5)!important;border-color:#5b83c4!important;font-weight:700}
+
+/* ---------- developer mode window ---------- */
+#devWindow{
+  position:absolute;left:50%;top:2.5%;transform:translateX(-50%);z-index:26;
+  width:min(1240px,calc(100vw - 130px));height:min(900px,calc(100vh - var(--taskbar-h) - 24px));
+  display:none;flex-direction:column;overflow:hidden;
+}
+#devWindow.open{display:flex}
+#devWindow.maximized{left:0!important;top:0!important;transform:none;width:100vw;height:calc(100vh - var(--taskbar-h))}
+body[data-theme="xp"] #devWindow{
+  background:#ece9d8;border:1px solid #0831d9;border-top:none;border-radius:10px 10px 6px 6px;
+  box-shadow:3px 6px 24px rgba(0,20,80,.55), inset 0 0 0 1px rgba(255,255,255,.35);
+}
+body[data-theme="vista"] #devWindow{
+  background:rgba(215,232,245,.78);border:1px solid rgba(20,40,60,.55);border-radius:9px;
+  box-shadow:0 12px 46px rgba(0,10,30,.6), inset 0 0 0 1px rgba(255,255,255,.65);
+  backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);
+}
+#devTitlebar{
+  flex:none;display:flex;align-items:center;gap:7px;padding:6px 7px 6px 10px;
+  color:#fff;font-weight:700;font-size:13.5px;cursor:move;user-select:none;touch-action:none;
+}
+body[data-theme="xp"] #devTitlebar{
+  background:linear-gradient(180deg,#0997ff 0%,#0053ee 8%,#0050ee 40%,#06f 88%,#06f 93%,#005bff 95%,#003dd7 100%);
+  border-radius:9px 9px 0 0;text-shadow:1px 1px 2px rgba(0,0,60,.8);
+}
+body[data-theme="vista"] #devTitlebar{
+  background:linear-gradient(180deg,rgba(255,255,255,.5),rgba(255,255,255,.08) 45%,rgba(0,0,0,.06));
+  color:#10222e;text-shadow:0 0 8px #fff,0 0 3px #fff;font-weight:600;
+}
+#devTitlebar .ttitle{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#devExplorer{flex:1;display:flex;min-height:0;margin:0 4px}
+body[data-theme="xp"] #devExplorer{border:1px solid #919b9c;background:#fff}
+body[data-theme="vista"] #devExplorer{border:1px solid rgba(80,120,155,.55);background:rgba(255,255,255,.9);border-radius:3px}
+#devSidebar{flex:none;width:212px;overflow-y:auto;padding:12px 10px;display:flex;flex-direction:column;gap:12px}
+body[data-theme="xp"] #devSidebar{background:linear-gradient(180deg,#7aa5e8 0%,#6375d6 55%,#5a68c9 100%)}
+body[data-theme="vista"] #devSidebar{background:linear-gradient(180deg,rgba(190,220,245,.85),rgba(140,185,225,.65))}
+#devMain{flex:1;display:flex;flex-direction:column;min-width:0}
+#devHead{flex:none;padding:12px 16px 4px}
+#devHead h1{margin:0;font-size:20px;font-weight:400;color:#215dc6}
+body[data-theme="vista"] #devHead h1{color:#0e4a6e}
+#devHead .sub{color:#666;font-size:12px}
+#devBody{flex:1;overflow-y:auto;padding:8px 16px 18px}
+.dev-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0 12px}
+.dev-tools input[type="search"],.dev-tools select,.dev-tools input[type="text"]{
+  font:inherit;font-size:12.5px;padding:4px 8px;background:#fff;border:1px solid #7f7f7f;
+  box-shadow:inset 1px 1px 3px rgba(0,0,0,.14)}
+.dev-day{margin:0 0 14px}
+.dev-day>h3{margin:0 0 6px;font-size:13.5px;color:#215dc6;border-bottom:1px solid #d4d0c8;padding-bottom:3px}
+body[data-theme="vista"] .dev-day>h3{color:#0e4a6e}
+.dev-item{display:flex;gap:9px;padding:3px 0;font-size:12.5px;line-height:1.55}
+.dev-item .t{flex:none;width:44px;color:#888;font-variant-numeric:tabular-nums}
+.dev-item .k{flex:none}
+.dev-badge{display:inline-block;font-size:10.5px;padding:0 6px;border-radius:8px;background:#e6eefc;color:#215dc6;border:1px solid #b9cfee}
+.dev-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(248px,1fr));gap:12px}
+.dev-card{border:1px solid #d4d0c8;border-radius:6px;padding:12px 13px;background:#fffdf6;display:flex;flex-direction:column;gap:6px}
+body[data-theme="vista"] .dev-card{background:rgba(255,255,255,.85);border-color:rgba(140,175,205,.55);border-radius:7px}
+.dev-card h2{margin:0;font-size:14.5px;line-height:1.3}
+.dev-card h2 a{color:#0b3d91;text-decoration:none}
+.dev-card h2 a:hover{text-decoration:underline}
+.dev-card p{margin:0;color:#444;font-size:12.5px;line-height:1.55;flex:1}
+.dev-card .meta{color:#777;font-size:11.5px;display:flex;gap:10px;flex-wrap:wrap}
+.dev-empty{color:#666;font-size:13px;line-height:1.8;padding:18px 4px}
+@media (max-width:900px){
+  #devWindow{width:calc(100vw - 12px);top:6px;height:calc(100vh - var(--taskbar-h) - 12px)}
+  #devSidebar{display:none}
+}
+
 /* toast */
 #toast{
   position:absolute;right:16px;bottom:calc(var(--taskbar-h) + 14px);z-index:50;max-width:min(360px,90vw);
@@ -631,6 +699,7 @@ body[data-theme="vista"] .mon-tool h3{color:#14425f}
             <a class="side-link" href="https://github.com/Aoi-Avent" target="_blank" rel="noopener"><span>GitHub プロフィール</span></a>
             <a class="side-link" href="https://github.com/Aoi-Avent?tab=repositories" target="_blank" rel="noopener"><span>リポジトリ一覧</span></a>
             <button class="side-link" id="sideRefresh"><span>最新の情報に更新</span></button>
+            <button class="side-link" id="sideDev"><span>開発者用モード</span><span class="count" id="sideDevState">—</span></button>
             <button class="side-link" id="sideMonitor"><span>PCモニター</span><span class="count" id="sideMonitorState">—</span></button>
           </div>
         </div>
@@ -692,6 +761,44 @@ body[data-theme="vista"] .mon-tool h3{color:#14425f}
     </div>
   </section>
 
+
+  <section id="devWindow" aria-label="開発者用モード">
+    <div id="devTitlebar">
+      <span class="ticon" id="devTitleIcon" style="width:17px;height:17px;flex:none"></span>
+      <span class="ttitle">開発者用モード — 生活・行動記録 / アイデア / 作品</span>
+      <button class="wbtn" id="devMinBtn" title="最小化" aria-label="最小化">_</button>
+      <button class="wbtn" id="devMaxBtn" title="最大化" aria-label="最大化">▢</button>
+      <button class="wbtn close" id="devCloseBtn" title="閉じる" aria-label="閉じる">✕</button>
+    </div>
+    <div id="devExplorer">
+      <aside id="devSidebar">
+        <div class="panel">
+          <h3>開発者用モード</h3>
+          <div class="body" id="devNav"></div>
+        </div>
+        <div class="panel">
+          <h3>データ</h3>
+          <div class="body">
+            <button class="side-link" id="devRefresh"><span>最新の情報に更新</span></button>
+            <div class="side-link" style="cursor:default"><span id="devDataState">未取得</span></div>
+          </div>
+        </div>
+      </aside>
+      <div id="devMain">
+        <div id="devHead">
+          <h1 id="devTitle">タイムライン</h1>
+          <span class="sub" id="devSub">読み込み中…</span>
+        </div>
+        <div id="devBody"></div>
+      </div>
+    </div>
+    <div id="statusbar" style="border-top:1px solid #d4d0c8">
+      <span id="devStatusText">Drive の dev-data.json を確認中…</span>
+      <span class="spacer"></span>
+      <span>開発者用モード限定表示</span>
+    </div>
+  </section>
+
   <div id="startmenu" role="menu" aria-label="スタート メニュー">
     <div id="sm-head">
       <img id="smAvatar" alt="" src="https://github.com/Aoi-Avent.png?size=88">
@@ -705,6 +812,7 @@ body[data-theme="vista"] .mon-tool h3{color:#14425f}
         <a class="sm-item" href="https://github.com/new" target="_blank" rel="noopener">新しいリポジトリ</a>
         <div class="sm-sep"></div>
         <button class="sm-item" id="smMonitor">PCモニター</button>
+        <button class="sm-item" id="smDev">開発者用モード</button>
         <button class="sm-item" id="smTheme">テーマ切替（XP / Vista）</button>
         <button class="sm-item" id="smRefresh">最新の情報に更新</button>
       </div>
@@ -724,6 +832,7 @@ body[data-theme="vista"] .mon-tool h3{color:#14425f}
   </button>
   <button class="taskbtn active" id="taskWindow"><span class="glyph" id="taskIcon"></span><span>Aoi のスタートページ</span></button>
   <a class="taskbtn" href="https://github.com/Aoi-Avent" target="_blank" rel="noopener" style="text-decoration:none"><span class="glyph" id="taskGhIcon"></span><span>GitHub</span></a>
+  <button class="taskbtn" id="taskDev"><span class="glyph" id="taskDevIcon"></span><span>開発者用モード</span></button>
   <button class="taskbtn" id="taskMonitor"><span class="glyph" id="taskMonitorIcon"></span><span>PCモニター</span></button>
   <div id="tray"><span id="trayStats" title="PCモニター（クリックで開く）"></span><div id="clock">--:--<small></small></div></div>
 </footer>
@@ -783,6 +892,7 @@ const GLYPH = {
   gh: '<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="#24292f"/><path d="M24 11a13 13 0 0 0-4.1 25.3c.65.12.88-.28.88-.62v-2.2c-3.6.78-4.36-1.74-4.36-1.74-.59-1.5-1.44-1.9-1.44-1.9-1.18-.8.09-.79.09-.79 1.3.09 1.99 1.34 1.99 1.34 1.16 1.98 3.03 1.41 3.77 1.08.12-.84.45-1.41.82-1.74-2.88-.32-5.9-1.44-5.9-6.4 0-1.42.5-2.57 1.34-3.48-.14-.33-.58-1.65.12-3.44 0 0 1.09-.35 3.58 1.33a12.4 12.4 0 0 1 6.52 0c2.48-1.68 3.57-1.33 3.57-1.33.7 1.79.26 3.11.13 3.44.83.91 1.33 2.06 1.33 3.48 0 4.97-3.03 6.07-5.92 1.44.47.4.88 1.19.88 2.4v3.56c0 .34.23.75.89.62A13 13 0 0 0 24 11z" fill="#fff"/></svg>'
 };
 GLYPH.monitor = '<svg viewBox="0 0 48 48"><rect x="5" y="7" width="38" height="28" rx="3" fill="#123a5c" stroke="#0b2440" stroke-width="2"/><path d="M9 27l7-8 5 5 7-10 5 6 6-4" fill="none" stroke="#7ee787" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 31h30" stroke="#2e86c4" stroke-width="2"/><path d="M19 41h10M24 35v6" stroke="#5a6b7a" stroke-width="3.4" stroke-linecap="round"/></svg>';
+GLYPH.dev = '<svg viewBox="0 0 48 48"><rect x="6" y="8" width="36" height="32" rx="4" fill="#123a5c" stroke="#0b2440" stroke-width="2"/><path d="M17 18l-7 6 7 6M31 18l7 6-7 6" stroke="#ffd24d" stroke-width="3.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M27 15l-5 18" stroke="#7ee787" stroke-width="3" stroke-linecap="round"/></svg>';
 $("#titleIcon").innerHTML = GLYPH.home;
 $("#monitorTitleIcon").innerHTML = GLYPH.monitor;
 $("#taskMonitorIcon").innerHTML = GLYPH.monitor;
@@ -972,6 +1082,10 @@ function renderIcons(pages) {
     (pins.has(b.name) ? 1 : 0) - (pins.has(a.name) ? 1 : 0) ||
     new Date(b.pushed_at || b.updated_at) - new Date(a.pushed_at || a.updated_at));
   $("#icons").innerHTML =
+    `<button class="dicon" id="iconDev" title="開発者用モードを開く">
+       <span class="glyph" style="display:block">${GLYPH.dev}</span>
+       <span class="label">開発者用モード</span>
+     </button>` +
     `<button class="dicon" id="iconMonitor" title="PCモニターを開く">
        <span class="glyph" style="display:block">${GLYPH.monitor}</span>
        <span class="label">PCモニター</span>
@@ -981,6 +1095,8 @@ function renderIcons(pages) {
        <span class="glyph" style="display:block">${glyphFor(r)}</span>
        <span class="label">${esc(r.name)}</span>
      </button>`).join("");
+  const idv = $("#iconDev");
+  if (idv) idv.addEventListener("click", () => openDev());
   const im = $("#iconMonitor");
   if (im) im.addEventListener("click", () => openMonitor());
   document.querySelectorAll("[data-icon]").forEach((b) => b.addEventListener("click", () => {
@@ -3110,6 +3226,297 @@ if (["#monitor", "#monitor-demo", "#monitor-rpg", "#monitor-demo-rpg"].includes(
 } else {
   pollMonitor(false);
 }
+
+
+/* ---------- 開発者用モード ----------
+   Drive の非公開 dev-data.json（生活・行動記録 / アイデア / 作品）を読み込む。
+   視聴ログ（yt-history-archive）と同一オリジンなので、localStorage の
+   yta_tok（Driveトークン）と yta_drive_folder（フォルダID）を共有する。
+   トークンが有効ならページを開いた時点で自動取得し、IndexedDB にキャッシュ。
+   パネルは DEV_PANELS に足すだけで無限に増やせる（データ駆動）。 */
+const DEV_CID = "331082631376-i59ad9fm9uc6sshdfub4ndaptuoa8sti.apps.googleusercontent.com";
+const DEV_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+let devOpen = false, devData = null, devPanel = "timeline", devState = "未取得";
+let devTlQuery = "", devTlMonth = "";
+
+const DEV_PANELS = [
+  { id: "timeline", label: "タイムライン", render: devRenderTimeline },
+  { id: "projects", label: "進行中プロジェクト", render: devRenderProjects },
+  { id: "ideas", label: "アイデア", render: devRenderIdeas },
+  { id: "picture", label: "ピクチャ", works: "picture" },
+  { id: "movie", label: "ムービー", works: "movie" },
+  { id: "dtp", label: "DTP", works: "dtp" },
+  { id: "document", label: "ドキュメント", works: "document" }
+];
+
+function devSetState(text) {
+  devState = text;
+  const a = $("#devDataState"); if (a) a.textContent = text;
+  const b = $("#sideDevState"); if (b) b.textContent = devData ? "取得済み" : "—";
+  const c = $("#devStatusText"); if (c) c.textContent = text;
+}
+
+/* IndexedDB キャッシュ（次回は即表示→裏で最新化） */
+function devIdb(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("aoi-dev", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("kv");
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const tx = req.result.transaction("kv", mode);
+      const r = fn(tx.objectStore("kv"));
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    };
+  });
+}
+const devCacheGet = () => devIdb("readonly", (st) => st.get("devData")).catch(() => null);
+const devCachePut = (v) => devIdb("readwrite", (st) => st.put(v, "devData")).catch(() => {});
+
+/* Google ログイン（視聴ログと共有） */
+let devTok = null, devTc = null, devPend = null;
+const devGsiReady = new Promise((res) => {
+  if (location.protocol === "file:") return res(false);
+  const sc = document.createElement("script");
+  sc.src = "https://accounts.google.com/gsi/client"; sc.async = true;
+  sc.onload = () => res(true); sc.onerror = () => res(false);
+  document.head.appendChild(sc);
+});
+function devStoredToken() {
+  try {
+    const v = JSON.parse(localStorage.getItem("yta_tok") || "null");
+    if (v && v.t && Date.now() < v.exp - 60000) return v.t;
+  } catch {}
+  return null;
+}
+async function devGetToken(prompt) {
+  const stored = devStoredToken();
+  if (stored) return stored;
+  if (devTok && Date.now() < devTok.exp - 60000) return devTok.t;
+  await devGsiReady;
+  return new Promise((resolve, reject) => {
+    if (!(window.google && google.accounts && google.accounts.oauth2)) return reject(new Error("gsi"));
+    devPend = { resolve, reject };
+    if (!devTc) devTc = google.accounts.oauth2.initTokenClient({
+      client_id: DEV_CID, scope: DEV_SCOPE,
+      callback: (r) => {
+        const p = devPend; devPend = null; if (!p) return;
+        if (r.error) return p.reject(new Error(r.error));
+        devTok = { t: r.access_token, exp: Date.now() + (+r.expires_in || 3600) * 1000 };
+        try { localStorage.setItem("yta_tok", JSON.stringify(devTok)); } catch {}
+        p.resolve(devTok.t);
+      },
+      error_callback: (e) => {
+        const p = devPend; devPend = null;
+        if (p) p.reject(new Error((e && e.type) || "popup"));
+      }
+    });
+    devTc.requestAccessToken(prompt ? { prompt } : {});
+  });
+}
+
+async function devFetchData(interactive) {
+  const fid = (localStorage.getItem("yta_drive_folder") || "").trim();
+  if (!fid) { devSetState("Driveフォルダ未設定"); if (devOpen) devRender(); return false; }
+  let token;
+  try {
+    token = await devGetToken(interactive ? "" : "none");
+  } catch {
+    devSetState("ログインが必要です");
+    if (devOpen) devRender();
+    return false;
+  }
+  try {
+    const q = encodeURIComponent(`name='dev-data.json' and '${fid}' in parents and trashed=false`);
+    const listRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime,size)`,
+      { headers: { Authorization: "Bearer " + token } });
+    if (!listRes.ok) throw new Error("list " + listRes.status);
+    const list = await listRes.json();
+    const file = (list.files || [])[0];
+    if (!file) { devSetState("dev-data.json が見つかりません"); if (devOpen) devRender(); return false; }
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`,
+      { headers: { Authorization: "Bearer " + token } });
+    if (!res.ok) throw new Error("get " + res.status);
+    devData = await res.json();
+    devCachePut({ json: devData, at: Date.now() });
+    devSetState("最新を取得済み（" + new Date().toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) + "）");
+    if (devOpen) devRender();
+    return true;
+  } catch (e) {
+    devSetState(devData ? "キャッシュ表示中（更新失敗）" : "取得に失敗しました");
+    if (devOpen) devRender();
+    return false;
+  }
+}
+
+/* ---------- パネル描画 ---------- */
+function devRenderNav() {
+  $("#devNav").innerHTML = DEV_PANELS.map((pn) =>
+    `<button class="side-link ${devPanel === pn.id ? "active" : ""}" data-devpanel="${pn.id}"><span>${esc(pn.label)}</span></button>`
+  ).join("");
+  document.querySelectorAll("[data-devpanel]").forEach((b) =>
+    b.addEventListener("click", () => { devPanel = b.dataset.devpanel; devRender(); }));
+}
+
+function devRender() {
+  devRenderNav();
+  const pn = DEV_PANELS.find((x) => x.id === devPanel) || DEV_PANELS[0];
+  $("#devTitle").textContent = pn.label;
+  const body = $("#devBody");
+  if (!devData) {
+    $("#devSub").textContent = devState;
+    const fid = (localStorage.getItem("yta_drive_folder") || "").trim();
+    body.innerHTML = `<div class="dev-empty">
+      ${fid
+        ? "開発者用データは、Googleログイン済みのときだけ表示されます。<br>視聴ログでログイン済みなら、開いた時点で自動で読み込まれます。"
+        : "Driveフォルダが未設定です。視聴ログで一度読み込むか、下にフォルダURLを貼ってください。"}
+      <div class="dev-tools" style="margin-top:14px">
+        ${fid ? "" : '<input type="text" id="devFid" placeholder="DriveフォルダのURL / ID" style="flex:1;min-width:220px">'}
+        <button class="tbtn" id="devLogin">Googleでログインして読み込む</button>
+      </div></div>`;
+    const btn = $("#devLogin");
+    if (btn) btn.addEventListener("click", async () => {
+      const inp = $("#devFid");
+      if (inp && inp.value.trim()) {
+        const m = inp.value.trim().match(/\/folders\/([\w-]{10,})/) || inp.value.trim().match(/^([\w-]{10,})$/);
+        if (m) localStorage.setItem("yta_drive_folder", m[1]);
+      }
+      devSetState("読み込み中…");
+      await devFetchData(true);
+    });
+    return;
+  }
+  const r = devData.range || {};
+  $("#devSub").textContent =
+    `${r.from || ""} 〜 ${r.to || ""} ・ ${r.days || 0}日分 ・ ${r.items || 0}件` +
+    (devData.generatedAt ? " ・ 生成 " + devData.generatedAt.replace("T", " ").slice(0, 16) : "");
+  if (pn.works) devRenderWorks(pn.works);
+  else pn.render();
+}
+
+function devRenderTimeline() {
+  const days = (devData.timeline || []).slice().reverse();
+  const months = [...new Set(days.map((d) => d.date.slice(0, 7)))];
+  const q = devTlQuery.toLowerCase();
+  const filtered = days
+    .filter((d) => !devTlMonth || d.date.startsWith(devTlMonth))
+    .map((d) => ({ date: d.date, items: q ? d.items.filter((i) => i.text.toLowerCase().includes(q)) : d.items }))
+    .filter((d) => d.items.length);
+  const shown = filtered.slice(0, 90);
+  $("#devBody").innerHTML = `
+    <div class="dev-tools">
+      <input type="search" id="devTlSearch" placeholder="タイムラインを検索" value="${esc(devTlQuery)}" style="flex:1;min-width:180px">
+      <select id="devTlMonth">
+        <option value="">すべての年月</option>
+        ${months.map((m) => `<option value="${m}" ${m === devTlMonth ? "selected" : ""}>${m.replace("-", "年")}月</option>`).join("")}
+      </select>
+      <span style="color:#666;font-size:12px">${filtered.length}日分を表示</span>
+    </div>` +
+    (shown.length ? shown.map((d) => `
+      <section class="dev-day"><h3>${esc(d.date)}（${d.items.length}件）</h3>
+      ${d.items.map((i) => `<div class="dev-item"><span class="t">${esc(i.time || "")}</span><span class="k"><span class="dev-badge">${esc(i.kind || "")}</span></span><span>${esc(i.text)}</span></div>`).join("")}
+      </section>`).join("")
+      : '<div class="dev-empty">該当する記録がありません。</div>') +
+    (filtered.length > shown.length ? `<div class="dev-empty">古い記録は年月フィルタで絞り込んでください（全${filtered.length}日分）。</div>` : "");
+  const si = $("#devTlSearch");
+  si.addEventListener("input", () => {
+    devTlQuery = si.value.trim();
+    const pos = si.selectionStart;
+    devRenderTimeline();
+    const n = $("#devTlSearch"); n.focus(); n.setSelectionRange(pos, pos);
+  });
+  $("#devTlMonth").addEventListener("change", (e) => { devTlMonth = e.target.value; devRenderTimeline(); });
+}
+
+function devCardHtml(title, desc, meta, url) {
+  return `<article class="dev-card">
+    <h2>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(title)}</a>` : esc(title)}</h2>
+    <p>${esc(desc || "")}</p>
+    ${meta ? `<div class="meta">${meta}</div>` : ""}
+  </article>`;
+}
+
+function devRenderProjects() {
+  const list = devData.projects || [];
+  $("#devBody").innerHTML = list.length
+    ? `<div class="dev-grid">${list.map((p) =>
+        devCardHtml(p.title, p.desc, `<span>更新 ${esc(p.updated || "")}</span><span>${esc(p.slug || "")}</span>`)).join("")}</div>`
+    : '<div class="dev-empty">プロジェクトがありません。</div>';
+}
+
+function devRenderIdeas() {
+  const list = devData.ideas || [];
+  $("#devBody").innerHTML = list.length
+    ? `<div class="dev-grid">${list.map((i) =>
+        devCardHtml(i.title, i.body, `<span>${esc(i.date || "")}</span><span>${esc(i.source || "")}</span>`)).join("")}</div>`
+    : '<div class="dev-empty">アイデアがありません。</div>';
+}
+
+function devRenderWorks(key) {
+  const list = (devData.works && devData.works[key]) || [];
+  $("#devBody").innerHTML = list.length
+    ? `<div class="dev-grid">${list.map((w) =>
+        devCardHtml(w.title, w.desc,
+          `<span class="dev-badge">${w.public ? "公開" : "開発者用モード限定"}</span>`, w.url)).join("")}</div>`
+    : '<div class="dev-empty">作品がまだ登録されていません。</div>';
+}
+
+/* ---------- ウィンドウ操作 ---------- */
+const devWin = $("#devWindow");
+function openDev() {
+  devOpen = true;
+  devWin.classList.add("open");
+  $("#taskDev").classList.add("active");
+  devRender();
+  devFetchData(false);
+}
+function closeDev() {
+  devOpen = false;
+  devWin.classList.remove("open");
+  $("#taskDev").classList.remove("active");
+}
+$("#devCloseBtn").addEventListener("click", closeDev);
+$("#devMinBtn").addEventListener("click", closeDev);
+$("#devMaxBtn").addEventListener("click", () => devWin.classList.toggle("maximized"));
+$("#devTitlebar").addEventListener("dblclick", (e) => {
+  if (!e.target.closest(".wbtn")) devWin.classList.toggle("maximized");
+});
+$("#taskDev").addEventListener("click", () => devOpen ? closeDev() : openDev());
+$("#sideDev").addEventListener("click", openDev);
+$("#smDev").addEventListener("click", () => { toggleStart(false); openDev(); });
+$("#devRefresh").addEventListener("click", () => devFetchData(true));
+let devDrag = null;
+$("#devTitlebar").addEventListener("pointerdown", (e) => {
+  if (e.target.closest(".wbtn") || devWin.classList.contains("maximized")) return;
+  const rect = devWin.getBoundingClientRect();
+  devDrag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+  devWin.style.left = rect.left + "px";
+  devWin.style.top = rect.top + "px";
+  devWin.style.transform = "none";
+  e.currentTarget.setPointerCapture(e.pointerId);
+});
+$("#devTitlebar").addEventListener("pointermove", (e) => {
+  if (!devDrag) return;
+  devWin.style.left = Math.min(Math.max(e.clientX - devDrag.dx, -devWin.offsetWidth + 140), innerWidth - 80) + "px";
+  devWin.style.top = Math.min(Math.max(e.clientY - devDrag.dy, 0), innerHeight - 90) + "px";
+});
+$("#devTitlebar").addEventListener("pointerup", () => { devDrag = null; });
+
+$("#devTitleIcon").innerHTML = GLYPH.dev;
+$("#taskDevIcon").innerHTML = GLYPH.dev;
+
+/* 起動時: キャッシュ即表示の準備＋ログイン済みなら自動取得 */
+(async () => {
+  const cached = await devCacheGet();
+  if (cached && cached.json) {
+    devData = cached.json;
+    devSetState("キャッシュ表示可（裏で最新化中）");
+  }
+  devFetchData(false);
+  if (location.hash === "#dev") openDev();
+})();
 
 /* ---------- 時計と自動更新 ---------- */
 function tickClock() {
