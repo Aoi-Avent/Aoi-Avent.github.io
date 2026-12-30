@@ -681,6 +681,57 @@ body[data-theme="vista"] .game-app .modal .box{background:rgba(240,248,255,.96);
   .taskbtn{padding:7px 9px}
 }
 @media (prefers-reduced-motion:reduce){.spin{animation:none}}
+
+/* ---------- Windows 標準ウィンドウ挙動 (WM) ---------- */
+#window,#monitorWindow,#devWindow{will-change:left,top,width,height}
+#window.wm-anim,#monitorWindow.wm-anim,#devWindow.wm-anim{transition:left .18s ease,top .18s ease,width .18s ease,height .18s ease,opacity .18s ease,transform .18s ease}
+#window.wm-min,#monitorWindow.wm-min,#devWindow.wm-min{display:none!important}
+body[data-theme="xp"] .wm-inactive #titlebar,body[data-theme="xp"] .wm-inactive #monitorTitlebar,body[data-theme="xp"] .wm-inactive #devTitlebar{
+  background:linear-gradient(180deg,#b9cbe8 0%,#8ba8d8 8%,#7d9cd2 40%,#7d9cd2 88%,#6f92cb 100%);color:#eef3fc}
+body[data-theme="xp"] .wm-inactive .wbtn{opacity:.75}
+body[data-theme="vista"] .wm-inactive #titlebar,body[data-theme="vista"] .wm-inactive #monitorTitlebar,body[data-theme="vista"] .wm-inactive #devTitlebar{opacity:.72}
+.wm-rz{position:absolute;z-index:60;touch-action:none}
+.wm-rz.n{top:0;left:8px;right:8px;height:6px;cursor:n-resize}
+.wm-rz.s{bottom:0;left:8px;right:8px;height:6px;cursor:s-resize}
+.wm-rz.w{left:0;top:8px;bottom:8px;width:6px;cursor:w-resize}
+.wm-rz.e{right:0;top:8px;bottom:8px;width:6px;cursor:e-resize}
+.wm-rz.nw{top:0;left:0;width:12px;height:12px;cursor:nw-resize}
+.wm-rz.ne{top:0;right:0;width:12px;height:12px;cursor:ne-resize}
+.wm-rz.sw{bottom:0;left:0;width:12px;height:12px;cursor:sw-resize}
+.wm-rz.se{bottom:0;right:0;width:14px;height:14px;cursor:se-resize}
+.maximized .wm-rz{display:none}
+#wmSnapPrev{position:absolute;z-index:35;display:none;pointer-events:none;border:2px solid rgba(120,190,255,.95);
+  background:rgba(90,160,240,.28);border-radius:8px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.6)}
+.wm-menu{position:absolute;z-index:200;min-width:196px;padding:2px;font-size:12.5px;color:#111;
+  background:#ece9d8;border:1px solid #aca899;box-shadow:3px 3px 10px rgba(0,0,0,.4)}
+body[data-theme="vista"] .wm-menu{background:rgba(240,246,252,.96);border-color:rgba(90,120,150,.7);border-radius:5px;backdrop-filter:blur(10px)}
+.wm-menu button{display:flex;width:100%;align-items:center;gap:8px;padding:4px 18px 4px 24px;border:0;background:none;
+  font:inherit;text-align:left;cursor:pointer;white-space:nowrap}
+.wm-menu button:hover:not(:disabled),.wm-menu button.sel{background:#316ac5;color:#fff}
+.wm-menu button:disabled{color:#9a968a;cursor:default}
+.wm-menu .sep{height:1px;margin:3px 2px;background:#c8c4b4;box-shadow:0 1px 0 #fff}
+.wm-menu .key{margin-left:auto;padding-left:22px;font-size:11px;opacity:.75}
+.wm-menu .chk{width:14px;margin-left:-18px;text-align:center}
+#wmAltTab{position:absolute;z-index:210;left:50%;top:42%;transform:translate(-50%,-50%);display:none;
+  gap:10px;padding:16px 18px;border-radius:10px;background:rgba(28,44,66,.88);color:#fff;
+  box-shadow:0 12px 40px rgba(0,0,0,.55);backdrop-filter:blur(12px)}
+#wmAltTab.open{display:flex}
+#wmAltTab .at-item{width:118px;padding:12px 6px 9px;text-align:center;border:2px solid transparent;border-radius:7px;font-size:12px}
+#wmAltTab .at-item.sel{border-color:#9fd0ff;background:rgba(120,180,255,.25)}
+#wmAltTab .at-glyph{width:38px;height:38px;margin:0 auto 6px}
+#wmAltTab .at-glyph svg{width:100%;height:100%}
+.taskbtn.wm-minimized{opacity:.62;font-style:italic}
+#startbtn[aria-expanded="true"]{filter:brightness(1.22);box-shadow:inset 2px 2px 7px rgba(0,0,0,.45)}
+.dicon.selected{background:rgba(49,106,197,.55);border-color:rgba(255,255,255,.75)}
+.dicon.selected .label{background:#316ac5}
+#wmHelp{position:absolute;z-index:220;left:50%;top:50%;transform:translate(-50%,-50%);display:none;
+  width:min(460px,92vw);max-height:82vh;overflow:auto;padding:16px 20px;font-size:13px;line-height:1.9;color:#16222e;
+  background:#f4f1e4;border:1px solid #0831d9;border-radius:9px;box-shadow:4px 8px 30px rgba(0,20,80,.5)}
+body[data-theme="vista"] #wmHelp{background:rgba(238,245,252,.97);border-color:rgba(60,90,120,.7)}
+#wmHelp.open{display:block}
+#wmHelp h2{margin:0 0 8px;font-size:16px}
+#wmHelp kbd{background:#fff;border:1px solid #b8b29a;border-bottom-width:2px;border-radius:3px;padding:0 5px;font:inherit;font-size:12px}
+#wmHelp button{margin-top:10px;padding:4px 18px;font:inherit;cursor:pointer}
 </style>
 </head>
 <body data-theme="xp">
@@ -5104,6 +5155,434 @@ function tickClock() {
 tickClock();
 setInterval(tickClock, 15000);
 setInterval(() => { if (!document.hidden) fetchRepos(false); }, 10 * 60 * 1000);
+
+
+/* ================= Windows 標準ウィンドウ挙動 (WM) =================
+   全ウィンドウ共通: フォーカス/Z順・ドラッグ・8方向リサイズ・最大化/最小化・
+   スナップ・システムメニュー・キーボード・配置保存・Aero Shake風 */
+const WM = (() => {
+  const TASK_H = 44, MIN_H = 240, LS = "aoi-wm-v1";
+  const MIN_W = () => Math.min(360, innerWidth - 8);
+  const work = () => ({ w: innerWidth, h: innerHeight - TASK_H });
+  let zTop = 30, active = null, menuEl = null, kbMode = null;
+  const saved = (() => { try { return JSON.parse(localStorage.getItem(LS)) || {}; } catch (e) { return {}; } })();
+
+  const defs = [
+    { id: "main", el: $("#window"), bar: $("#titlebar"), task: $("#taskWindow"),
+      min: $("#minBtn"), max: $("#maxBtn"), close: $("#closeBtn"), name: "Aoi のスタートページ", closeIsMin: true },
+    { id: "monitor", el: $("#monitorWindow"), bar: $("#monitorTitlebar"), task: $("#taskMonitor"),
+      min: $("#monitorMinBtn"), max: $("#monitorMaxBtn"), close: $("#monitorCloseBtn"), name: "PCモニター",
+      openFn: () => openMonitor(), closeFn: () => closeMonitor() },
+    { id: "dev", el: $("#devWindow"), bar: $("#devTitlebar"), task: $("#taskDev"),
+      min: $("#devMinBtn"), max: $("#devMaxBtn"), close: $("#devCloseBtn"), name: "開発者用モード",
+      openFn: () => openDev(), closeFn: () => closeDev() },
+  ];
+  const W = {};
+  defs.forEach((d) => { d.state = "normal"; d.prev = null; d.rect = null; W[d.id] = d; });
+
+  const isOpen = (d) => d.id === "main" ? !d.el.classList.contains("minimized") : d.el.classList.contains("open");
+  const isMin = (d) => d.el.classList.contains("wm-min") || (d.id === "main" && d.el.classList.contains("minimized"));
+  const isVisible = (d) => isOpen(d) && !d.el.classList.contains("wm-min");
+
+  function rectOf(d) {
+    const r = d.el.getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  }
+  function applyRect(d, r, anim) {
+    if (anim) { d.el.classList.add("wm-anim"); setTimeout(() => d.el.classList.remove("wm-anim"), 220); }
+    d.el.style.left = Math.round(r.x) + "px"; d.el.style.top = Math.round(r.y) + "px";
+    d.el.style.width = Math.round(r.w) + "px"; d.el.style.height = Math.round(r.h) + "px";
+    d.el.style.transform = "none"; d.rect = { ...r };
+  }
+  function clampRect(r) {
+    const { w, h } = work();
+    r.w = Math.max(MIN_W(), Math.min(r.w, w)); r.h = Math.max(MIN_H, Math.min(r.h, h));
+    r.x = Math.min(Math.max(r.x, -r.w + 140), w - 80);
+    r.y = Math.min(Math.max(r.y, 0), h - 40);
+    return r;
+  }
+  function save() {
+    const out = {};
+    defs.forEach((d) => {
+      out[d.id] = { rect: d.state === "normal" ? d.rect : d.prev, state: d.state,
+        open: isOpen(d), min: isMin(d), z: +d.el.style.zIndex || 0 };
+    });
+    try { localStorage.setItem(LS, JSON.stringify(out)); } catch (e) {}
+  }
+  function syncTask() {
+    defs.forEach((d) => {
+      d.task.classList.toggle("active", d === active && isVisible(d));
+      d.task.classList.toggle("wm-minimized", isMin(d));
+      d.el.classList.toggle("wm-inactive", d !== active);
+      d.max.textContent = d.state === "max" ? "❐" : "▢";
+      d.max.title = d.state === "max" ? "元に戻す" : "最大化";
+    });
+  }
+  function focus(d) {
+    if (!isVisible(d)) return;
+    active = d; d.el.style.zIndex = ++zTop; syncTask();
+  }
+  function focusNext(except) {
+    const vis = defs.filter((d) => d !== except && isVisible(d))
+      .sort((a, b) => (+b.el.style.zIndex || 0) - (+a.el.style.zIndex || 0));
+    active = vis[0] || null; syncTask();
+  }
+
+  function restore(d, anim = true) {           // 最大化/スナップ → 通常
+    if (d.prev) applyRect(d, clampRect({ ...d.prev }), anim);
+    d.state = "normal"; d.el.classList.remove("maximized"); syncTask(); save();
+  }
+  function maximize(d) {
+    if (d.state === "normal") d.prev = d.rect || rectOf(d);
+    const { w, h } = work();
+    d.state = "max"; d.el.classList.add("maximized");
+    applyRect(d, { x: 0, y: 0, w, h }, true); syncTask(); save();
+  }
+  function snap(d, side) {
+    if (d.state === "normal") d.prev = d.rect || rectOf(d);
+    const { w, h } = work();
+    d.state = side; d.el.classList.remove("maximized");
+    applyRect(d, { x: side === "snapL" ? 0 : Math.floor(w / 2), y: 0, w: Math.ceil(w / 2), h }, true);
+    syncTask(); save();
+  }
+  function toggleMax(d) { d.state === "max" ? restore(d) : maximize(d); }
+
+  function minimize(d) {
+    if (!isVisible(d)) return;
+    const t = d.task.getBoundingClientRect(), r = rectOf(d);
+    d.el.classList.add("wm-anim");
+    d.el.style.transformOrigin = "top left";
+    d.el.style.transform = `translate(${t.left + t.width / 2 - r.x - r.w / 2}px,${t.top - r.y}px) scale(.08,.05)`;
+    d.el.style.opacity = "0";
+    setTimeout(() => {
+      d.el.classList.add("wm-min"); d.el.classList.remove("wm-anim");
+      d.el.style.transform = "none"; d.el.style.opacity = "";
+      if (active === d) focusNext(d); syncTask(); save();
+    }, 190);
+  }
+  function unminimize(d) {
+    d.el.classList.remove("wm-min");
+    if (d.id === "main") d.el.classList.remove("minimized");
+    focus(d); syncTask(); save();
+  }
+  function openWin(d) {
+    if (d.id !== "main" && !isOpen(d) && d.openFn) d.openFn();
+    unminimize(d);
+  }
+  function closeWin(d) {
+    if (d.closeIsMin) { minimize(d); toast("最小化しました", "タスクバーの「Aoi のスタートページ」から戻れます。"); return; }
+    d.el.classList.remove("wm-min");
+    if (d.closeFn) d.closeFn();
+    if (active === d) focusNext(d); syncTask(); save();
+  }
+  function taskClick(d) {
+    if (isMin(d) || !isOpen(d)) openWin(d);
+    else if (d === active) minimize(d);
+    else focus(d);
+  }
+
+  /* ---- メニュー共通 ---- */
+  function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
+  function showMenu(x, y, items) {
+    closeMenu();
+    menuEl = document.createElement("div"); menuEl.className = "wm-menu"; menuEl.setAttribute("role", "menu");
+    items.forEach((it) => {
+      if (it.sep) { const s = document.createElement("div"); s.className = "sep"; menuEl.appendChild(s); return; }
+      const b = document.createElement("button");
+      b.innerHTML = `<span class="chk">${it.checked ? "✓" : ""}</span><span>${esc(it.label)}</span>` +
+        (it.key ? `<span class="key">${esc(it.key)}</span>` : "");
+      b.disabled = !!it.disabled;
+      b.addEventListener("click", () => { closeMenu(); it.fn && it.fn(); });
+      menuEl.appendChild(b);
+    });
+    document.body.appendChild(menuEl);
+    const mw = menuEl.offsetWidth, mh = menuEl.offsetHeight;
+    menuEl.style.left = Math.min(x, innerWidth - mw - 4) + "px";
+    menuEl.style.top = Math.max(0, Math.min(y, innerHeight - mh - 4)) + "px";
+    const first = menuEl.querySelector("button:not(:disabled)"); if (first) first.classList.add("sel");
+  }
+  function systemMenu(d, x, y) {
+    const maxed = d.state === "max", snapped = d.state === "snapL" || d.state === "snapR";
+    showMenu(x, y, [
+      { label: "元に戻す(R)", disabled: !(maxed || snapped), fn: () => { openWin(d); restore(d); } },
+      { label: "移動(M)", disabled: maxed || isMin(d), fn: () => startKb(d, "move") },
+      { label: "サイズ変更(S)", disabled: maxed || snapped || isMin(d), fn: () => startKb(d, "size") },
+      { label: "最小化(N)", disabled: isMin(d) || !isOpen(d), fn: () => minimize(d) },
+      { label: "最大化(X)", disabled: maxed, fn: () => { openWin(d); maximize(d); } },
+      { sep: true },
+      { label: "閉じる(C)", key: "Alt+F4", fn: () => closeWin(d) },
+    ]);
+  }
+  function startKb(d, mode) {
+    focus(d); kbMode = { d, mode, orig: { ...(d.rect || rectOf(d)) } };
+    toast(mode === "move" ? "移動" : "サイズ変更", "矢印キーで" + (mode === "move" ? "移動" : "サイズ変更") + "、Enterで確定、Escで取消");
+  }
+
+  /* ---- スナッププレビュー ---- */
+  const prev = document.createElement("div"); prev.id = "wmSnapPrev"; $("#desktop").appendChild(prev);
+  function showPrev(side) {
+    if (!side) { prev.style.display = "none"; return; }
+    const { w, h } = work();
+    const r = side === "max" ? { x: 4, y: 4, w: w - 8, h: h - 8 }
+      : side === "snapL" ? { x: 4, y: 4, w: w / 2 - 8, h: h - 8 }
+      : { x: w / 2 + 4, y: 4, w: w / 2 - 8, h: h - 8 };
+    Object.assign(prev.style, { display: "block", left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px" });
+  }
+
+  /* ---- 各ウィンドウへ配線 ---- */
+  defs.forEach((d) => {
+    // リサイズハンドル 8方向
+    ["n", "s", "w", "e", "nw", "ne", "sw", "se"].forEach((dir) => {
+      const hnd = document.createElement("div"); hnd.className = "wm-rz " + dir; hnd.dataset.dir = dir;
+      d.el.appendChild(hnd);
+      hnd.addEventListener("pointerdown", (e) => {
+        if (d.state !== "normal" || e.button !== 0) return;
+        e.preventDefault(); e.stopPropagation(); focus(d);
+        const start = { x: e.clientX, y: e.clientY, r: { ...(d.rect || rectOf(d)) } };
+        const move = (ev) => {
+          const dx = ev.clientX - start.x, dy = ev.clientY - start.y, r = { ...start.r }, { h } = work();
+          if (dir.includes("e")) r.w = start.r.w + dx;
+          if (dir.includes("s")) r.h = start.r.h + dy;
+          if (dir.includes("w")) { r.x = start.r.x + dx; r.w = start.r.w - dx; }
+          if (dir.includes("n")) { r.y = start.r.y + dy; r.h = start.r.h - dy; }
+          if (r.w < MIN_W()) { if (dir.includes("w")) r.x -= MIN_W() - r.w; r.w = MIN_W(); }
+          if (r.h < MIN_H) { if (dir.includes("n")) r.y -= MIN_H - r.h; r.h = MIN_H; }
+          r.y = Math.max(0, r.y); r.h = Math.min(r.h, h - r.y);
+          applyRect(d, r);
+        };
+        const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); save(); };
+        addEventListener("pointermove", move); addEventListener("pointerup", up);
+      });
+    });
+
+    // フォーカス（キャプチャで既存処理より先に）
+    d.el.addEventListener("pointerdown", () => focus(d), true);
+
+    // タイトルバーボタン（既存ハンドラを抑止して標準挙動に）
+    const btn = (el, fn) => el.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); fn(); }, true);
+    btn(d.min, () => minimize(d));
+    btn(d.max, () => { focus(d); toggleMax(d); });
+    btn(d.close, () => closeWin(d));
+    d.bar.addEventListener("dblclick", (e) => {
+      if (e.target.closest(".wbtn") || e.target.closest(".ticon")) return;
+      e.stopPropagation(); focus(d); toggleMax(d);
+    }, true);
+
+    // システムメニュー: アイコン単クリック / タイトルバー右クリック / アイコン右クリック
+    const icon = d.bar.querySelector(".ticon");
+    if (icon) {
+      icon.style.cursor = "pointer";
+      icon.addEventListener("click", (e) => { e.stopPropagation(); const r = d.el.getBoundingClientRect(); systemMenu(d, r.left, r.top + 30); }, true);
+      icon.addEventListener("dblclick", (e) => { e.stopPropagation(); closeMenu(); closeWin(d); }, true);
+    }
+    d.bar.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); focus(d); systemMenu(d, e.clientX, e.clientY); });
+
+    // ドラッグ移動＋スナップ＋最大化中ドラッグ復元＋Aero Shake風
+    d.bar.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target.closest(".wbtn") || e.target.closest(".ticon")) return;
+      e.stopPropagation(); focus(d);
+      const startX = e.clientX, startY = e.clientY;
+      let r = d.rect || rectOf(d), dx = e.clientX - r.x, dy = e.clientY - r.y;
+      let pendingRestore = d.state !== "normal", side = null, moved = false;
+      const dirs = []; let lastX = e.clientX, shakeDone = false;
+      const move = (ev) => {
+        if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+        moved = true;
+        if (pendingRestore) {   // 最大化/スナップ中ドラッグ → 復元し掴み位置比率を維持
+          const ratio = Math.min(.95, Math.max(.05, startX / innerWidth));
+          const base = d.prev || { w: 900, h: 600 };
+          restore(d, false);
+          r = { x: ev.clientX - base.w * ratio, y: Math.max(0, ev.clientY - 14), w: base.w, h: base.h };
+          dx = ev.clientX - r.x; dy = ev.clientY - r.y; pendingRestore = false;
+        }
+        const { w, h } = work();
+        r = clampRect({ x: ev.clientX - dx, y: ev.clientY - dy, w: r.w, h: r.h });
+        applyRect(d, r);
+        side = ev.clientY <= 2 ? "max" : ev.clientX <= 2 ? "snapL" : ev.clientX >= innerWidth - 3 ? "snapR" : null;
+        showPrev(side);
+        // Aero Shake風: 左右反転を素早く繰り返したら他を最小化
+        const vx = ev.clientX - lastX; lastX = ev.clientX;
+        if (Math.abs(vx) > 14) {
+          const dir = Math.sign(vx), now = performance.now();
+          if (!dirs.length || dirs[dirs.length - 1].dir !== dir) dirs.push({ dir, t: now });
+          while (dirs.length && now - dirs[0].t > 700) dirs.shift();
+          if (!shakeDone && dirs.length >= 5) {
+            shakeDone = true;
+            defs.filter((o) => o !== d && isVisible(o)).forEach((o) => minimize(o));
+            toast("Aero Shake", "他のウィンドウを最小化しました");
+          }
+        }
+      };
+      const up = () => {
+        removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+        showPrev(null);
+        if (moved && side === "max") maximize(d);
+        else if (moved && side) snap(d, side);
+        else save();
+      };
+      addEventListener("pointermove", move); addEventListener("pointerup", up);
+    }, true);
+
+    // タスクバー
+    d.task.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); taskClick(d); }, true);
+    d.task.addEventListener("contextmenu", (e) => { e.preventDefault(); systemMenu(d, e.clientX, innerHeight - 245); });
+  });
+
+  /* ---- デスクトップアイコン: 単クリック選択 / ダブルクリック起動 ---- */
+  const iconsEl = $("#icons");
+  iconsEl.addEventListener("click", (e) => {
+    const ic = e.target.closest(".dicon"); if (!ic) return;
+    e.stopPropagation(); e.preventDefault();
+    iconsEl.querySelectorAll(".dicon.selected").forEach((x) => x.classList.remove("selected"));
+    ic.classList.add("selected"); ic.focus();
+  }, true);
+  iconsEl.addEventListener("dblclick", (e) => {
+    const ic = e.target.closest(".dicon"); if (!ic) return;
+    e.stopPropagation();
+    if (ic.id === "iconDev") openWin(W.dev);
+    else if (ic.id === "iconMonitor") openWin(W.monitor);
+    else {
+      const r = repos.find((x) => x.name === ic.dataset.icon);
+      if (r) { markRecent(r.name); window.open(pagesUrl(r), "_blank", "noopener"); }
+    }
+  }, true);
+  iconsEl.addEventListener("keydown", (e) => {
+    const ic = e.target.closest(".dicon");
+    if (ic && e.key === "Enter") { e.preventDefault(); ic.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); }
+  });
+
+  /* ---- デスクトップ右クリックメニュー ---- */
+  $("#desktop").addEventListener("contextmenu", (e) => {
+    if (e.target.closest("#window,#monitorWindow,#devWindow,#startmenu,.dicon")) return;
+    e.preventDefault();
+    const theme = document.body.dataset.theme;
+    showMenu(e.clientX, e.clientY, [
+      { label: "表示(V) — アイコン", checked: iconsEl.style.display !== "none",
+        fn: () => { iconsEl.style.display = iconsEl.style.display === "none" ? "" : "none"; } },
+      { label: "並べ替え(O) — 名前順", checked: sortBy === "name",
+        fn: () => { sortBy = "name"; $("#sort").value = "name"; render(); } },
+      { label: "並べ替え(O) — 更新が新しい順", checked: sortBy === "updated",
+        fn: () => { sortBy = "updated"; $("#sort").value = "updated"; render(); } },
+      { label: "最新の情報に更新(E)", fn: () => fetchRepos(true) },
+      { sep: true },
+      { label: "開発者用モード", fn: () => openWin(W.dev) },
+      { label: "PCモニター", fn: () => openWin(W.monitor) },
+      { sep: true },
+      { label: "テーマ: Windows XP", checked: theme === "xp", fn: () => setTheme("xp") },
+      { label: "テーマ: Windows Vista", checked: theme === "vista", fn: () => setTheme("vista") },
+      { sep: true },
+      { label: "キーボード操作のヘルプ", fn: () => $("#wmHelp").classList.add("open") },
+    ]);
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (menuEl && !menuEl.contains(e.target)) closeMenu();
+    if (!e.target.closest(".dicon")) iconsEl.querySelectorAll(".dicon.selected").forEach((x) => x.classList.remove("selected"));
+  }, true);
+
+  /* ---- ヘルプ ---- */
+  const help = document.createElement("div"); help.id = "wmHelp";
+  help.innerHTML = `<h2>ウィンドウ操作（Windows標準仕様）</h2>
+    <div><kbd>Alt</kbd>+<kbd>Space</kbd> システムメニュー ／ <kbd>Alt</kbd>+<kbd>F4</kbd> 閉じる</div>
+    <div><kbd>Alt</kbd>+<kbd>Tab</kbd> ウィンドウ切替（ブラウザ/OSに取られる場合があります）</div>
+    <div><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> 左右スナップ、<kbd>↑</kbd> 最大化、<kbd>↓</kbd> 復元/最小化</div>
+    <div>タイトルバーを画面端へドラッグ: 左右=半分、上=最大化。最大化中にドラッグで復元</div>
+    <div>タイトルバー左アイコン: 単クリック=システムメニュー、ダブルクリック=閉じる</div>
+    <div>タスクバーボタン: クリックで最小化/復元トグル、右クリックでシステムメニュー</div>
+    <div>デスクトップアイコン: 単クリック選択、ダブルクリック（またはEnter）で起動</div>
+    <div>タイトルバーを素早く左右に振る: 他のウィンドウを最小化（Aero Shake風）</div>
+    <button id="wmHelpClose">閉じる</button>`;
+  document.body.appendChild(help);
+  help.querySelector("#wmHelpClose").addEventListener("click", () => help.classList.remove("open"));
+
+  /* ---- Alt+Tab風 ---- */
+  const at = document.createElement("div"); at.id = "wmAltTab"; document.body.appendChild(at);
+  let atList = [], atIdx = 0;
+  function altTab(shift) {
+    atList = defs.filter((d) => isOpen(d))
+      .sort((a, b) => (+b.el.style.zIndex || 0) - (+a.el.style.zIndex || 0));
+    if (atList.length < 2) return;
+    atIdx = at.classList.contains("open")
+      ? (atIdx + (shift ? -1 : 1) + atList.length) % atList.length : 1;
+    at.innerHTML = atList.map((d, i) =>
+      `<div class="at-item${i === atIdx ? " sel" : ""}"><div class="at-glyph">${d.task.querySelector(".glyph")?.innerHTML || ""}</div>${esc(d.name)}</div>`).join("");
+    at.classList.add("open");
+  }
+  function altTabCommit() {
+    if (!at.classList.contains("open")) return;
+    at.classList.remove("open");
+    const d = atList[atIdx]; if (d) openWin(d);
+  }
+
+  /* ---- キーボード ---- */
+  document.addEventListener("keydown", (e) => {
+    const inField = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "");
+    if (kbMode) {
+      const { d, mode } = kbMode, step = e.shiftKey ? 40 : 10, r = { ...(d.rect || rectOf(d)) };
+      if (e.key.startsWith("Arrow")) {
+        e.preventDefault();
+        if (mode === "move") { if (e.key === "ArrowLeft") r.x -= step; if (e.key === "ArrowRight") r.x += step;
+          if (e.key === "ArrowUp") r.y -= step; if (e.key === "ArrowDown") r.y += step; applyRect(d, clampRect(r)); }
+        else { if (e.key === "ArrowLeft") r.w -= step; if (e.key === "ArrowRight") r.w += step;
+          if (e.key === "ArrowUp") r.h -= step; if (e.key === "ArrowDown") r.h += step;
+          r.w = Math.max(MIN_W(), r.w); r.h = Math.max(MIN_H, r.h); applyRect(d, r); }
+      } else if (e.key === "Enter") { kbMode = null; save(); }
+      else if (e.key === "Escape") { applyRect(d, kbMode.orig, true); kbMode = null; }
+      return;
+    }
+    if (e.key === "Escape") { closeMenu(); help.classList.remove("open"); at.classList.remove("open"); }
+    if (e.altKey && e.code === "Space") {
+      e.preventDefault();
+      if (active) { const r = active.el.getBoundingClientRect(); systemMenu(active, r.left, r.top + 30); }
+    } else if (e.altKey && e.key === "F4") {
+      e.preventDefault(); if (active) closeWin(active);
+    } else if (e.altKey && e.key === "Tab") {
+      e.preventDefault(); altTab(e.shiftKey);
+    } else if (e.ctrlKey && e.altKey && e.key.startsWith("Arrow") && active && !inField) {
+      e.preventDefault();
+      if (e.key === "ArrowLeft") snap(active, "snapL");
+      else if (e.key === "ArrowRight") snap(active, "snapR");
+      else if (e.key === "ArrowUp") maximize(active);
+      else if (e.key === "ArrowDown") { if (active.state !== "normal") restore(active); else minimize(active); }
+    }
+  }, true);
+  document.addEventListener("keyup", (e) => { if (e.key === "Alt") altTabCommit(); }, true);
+
+  /* ---- 外部から開かれた場合の同期（サイドバー/スタートメニュー/トレイ等） ---- */
+  defs.forEach((d) => {
+    new MutationObserver(() => {
+      if (isVisible(d) && active !== d && d.el.classList.contains("open")) focus(d);
+      syncTask();
+    }).observe(d.el, { attributes: true, attributeFilter: ["class"] });
+  });
+
+  /* ---- 初期配置・復元 ---- */
+  defs.forEach((d) => {
+    const s = saved[d.id];
+    const r0 = rectOf(d);
+    const fallback = r0.width > 50 ? r0
+      : { x: Math.max(0, (innerWidth - Math.min(1240, innerWidth - 130)) / 2), y: innerHeight * .025,
+          w: Math.min(1240, innerWidth - 130), h: Math.min(900, work().h - 24) };
+    applyRect(d, clampRect(s && s.rect ? { ...s.rect } : fallback));
+    if (s) {
+      d.prev = s.rect || null;
+      if (s.state === "max") maximize(d);
+      else if (s.state === "snapL" || s.state === "snapR") snap(d, s.state);
+      if (s.z) { d.el.style.zIndex = s.z; zTop = Math.max(zTop, s.z); }
+      if (d.id !== "main" && s.open && location.hash !== "#dev") openWin(d);
+      if (s.min) d.el.classList.add("wm-min");
+      if (d.id === "main" && s.min) d.el.classList.add("minimized");
+    }
+  });
+  focusNext(null);
+  if (isVisible(W.main) && !active) focus(W.main);
+  syncTask();
+  addEventListener("resize", () => defs.forEach((d) => {
+    if (d.state === "max") maximize(d);
+    else if (d.state === "snapL" || d.state === "snapR") snap(d, d.state);
+    else if (d.rect) applyRect(d, clampRect({ ...d.rect }));
+  }));
+  return { focus, openWin, minimize, maximize, restore, snap, W };
+})();
 
 render();
 fetchRepos(false);
