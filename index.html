@@ -691,6 +691,8 @@ body[data-theme="xp"] .wm-inactive #titlebar,body[data-theme="xp"] .wm-inactive 
 body[data-theme="xp"] .wm-inactive .wbtn{opacity:.75}
 body[data-theme="vista"] .wm-inactive #titlebar,body[data-theme="vista"] .wm-inactive #monitorTitlebar,body[data-theme="vista"] .wm-inactive #devTitlebar{opacity:.72}
 .wm-rz{position:absolute;z-index:60;touch-action:none}
+body.wm-dragging #window,body.wm-dragging #monitorWindow,body.wm-dragging #devWindow{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:2px 4px 10px rgba(0,10,30,.35)!important}
+body.wm-dragging *{cursor:grabbing!important}
 .wm-rz.n{top:0;left:8px;right:8px;height:6px;cursor:n-resize}
 .wm-rz.s{bottom:0;left:8px;right:8px;height:6px;cursor:s-resize}
 .wm-rz.w{left:0;top:8px;bottom:8px;width:6px;cursor:w-resize}
@@ -5164,7 +5166,8 @@ const WM = (() => {
   const TASK_H = 44, MIN_H = 240, LS = "aoi-wm-v1";
   const MIN_W = () => Math.min(360, innerWidth - 8);
   const work = () => ({ w: innerWidth, h: innerHeight - TASK_H });
-  let zTop = 30, active = null, menuEl = null, kbMode = null;
+  let active = null, menuEl = null, kbMode = null;
+  const mru = [];  // 先頭が最前面（最後に触った順）
   const saved = (() => { try { return JSON.parse(localStorage.getItem(LS)) || {}; } catch (e) { return {}; } })();
 
   const defs = [
@@ -5205,7 +5208,7 @@ const WM = (() => {
     const out = {};
     defs.forEach((d) => {
       out[d.id] = { rect: d.state === "normal" ? d.rect : d.prev, state: d.state,
-        open: isOpen(d), min: isMin(d), z: +d.el.style.zIndex || 0 };
+        open: isOpen(d), min: isMin(d), z: mru.length - mru.indexOf(d) };
     });
     try { localStorage.setItem(LS, JSON.stringify(out)); } catch (e) {}
   }
@@ -5218,15 +5221,19 @@ const WM = (() => {
       d.max.title = d.state === "max" ? "元に戻す" : "最大化";
     });
   }
+  function applyZ() {  // MRU順に z を正規化（31..）。アクティブ=最前面の非最小化1つ
+    defs.forEach((d) => { if (!mru.includes(d)) mru.push(d); });
+    mru.forEach((d, i) => { d.el.style.zIndex = 30 + (mru.length - i); });
+    active = mru.find((d) => isVisible(d)) || null;
+    syncTask();
+  }
   function focus(d) {
     if (!isVisible(d)) return;
-    active = d; d.el.style.zIndex = ++zTop; syncTask();
+    const i = mru.indexOf(d); if (i > 0) { mru.splice(i, 1); mru.unshift(d); }
+    else if (i < 0) mru.unshift(d);
+    applyZ();
   }
-  function focusNext(except) {
-    const vis = defs.filter((d) => d !== except && isVisible(d))
-      .sort((a, b) => (+b.el.style.zIndex || 0) - (+a.el.style.zIndex || 0));
-    active = vis[0] || null; syncTask();
-  }
+  function focusNext(except) { applyZ(); }
 
   function restore(d, anim = true) {           // 最大化/スナップ → 通常
     if (d.prev) applyRect(d, clampRect({ ...d.prev }), anim);
@@ -5338,8 +5345,10 @@ const WM = (() => {
       hnd.addEventListener("pointerdown", (e) => {
         if (d.state !== "normal" || e.button !== 0) return;
         e.preventDefault(); e.stopPropagation(); focus(d);
+        document.body.classList.add("wm-dragging"); d.el.style.willChange = "width,height,left,top";
         const start = { x: e.clientX, y: e.clientY, r: { ...(d.rect || rectOf(d)) } };
-        const move = (ev) => {
+        let raf = 0, lastEv = null;
+        const move = (ev) => { lastEv = ev; if (raf) return; raf = requestAnimationFrame(() => { raf = 0; ev = lastEv;
           const dx = ev.clientX - start.x, dy = ev.clientY - start.y, r = { ...start.r }, { h } = work();
           if (dir.includes("e")) r.w = start.r.w + dx;
           if (dir.includes("s")) r.h = start.r.h + dy;
@@ -5349,8 +5358,9 @@ const WM = (() => {
           if (r.h < MIN_H) { if (dir.includes("n")) r.y -= MIN_H - r.h; r.h = MIN_H; }
           r.y = Math.max(0, r.y); r.h = Math.min(r.h, h - r.y);
           applyRect(d, r);
-        };
-        const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); save(); };
+        }); };
+        const up = () => { if (raf) cancelAnimationFrame(raf); removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+          document.body.classList.remove("wm-dragging"); d.el.style.willChange = ""; save(); };
         addEventListener("pointermove", move); addEventListener("pointerup", up);
       });
     });
@@ -5384,20 +5394,22 @@ const WM = (() => {
       const startX = e.clientX, startY = e.clientY;
       let r = d.rect || rectOf(d), dx = e.clientX - r.x, dy = e.clientY - r.y;
       let pendingRestore = d.state !== "normal", side = null, moved = false;
+      let base = { ...r }, raf = 0, lastEv = null;
       const dirs = []; let lastX = e.clientX, shakeDone = false;
-      const move = (ev) => {
+      const move = (ev) => { lastEv = ev; if (raf) return; raf = requestAnimationFrame(() => { raf = 0; ev = lastEv;
         if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+        if (!moved) { document.body.classList.add("wm-dragging"); d.el.style.willChange = "transform"; }
         moved = true;
         if (pendingRestore) {   // 最大化/スナップ中ドラッグ → 復元し掴み位置比率を維持
           const ratio = Math.min(.95, Math.max(.05, startX / innerWidth));
-          const base = d.prev || { w: 900, h: 600 };
+          const prevR = d.prev || { w: 900, h: 600 };
           restore(d, false);
-          r = { x: ev.clientX - base.w * ratio, y: Math.max(0, ev.clientY - 14), w: base.w, h: base.h };
+          r = { x: ev.clientX - prevR.w * ratio, y: Math.max(0, ev.clientY - 14), w: prevR.w, h: prevR.h };
           dx = ev.clientX - r.x; dy = ev.clientY - r.y; pendingRestore = false;
+          applyRect(d, r); base = { ...r };
         }
-        const { w, h } = work();
         r = clampRect({ x: ev.clientX - dx, y: ev.clientY - dy, w: r.w, h: r.h });
-        applyRect(d, r);
+        d.el.style.transform = `translate(${Math.round(r.x - base.x)}px,${Math.round(r.y - base.y)}px)`;
         side = ev.clientY <= 2 ? "max" : ev.clientX <= 2 ? "snapL" : ev.clientX >= innerWidth - 3 ? "snapR" : null;
         showPrev(side);
         // Aero Shake風: 左右反転を素早く繰り返したら他を最小化
@@ -5412,9 +5424,12 @@ const WM = (() => {
             toast("Aero Shake", "他のウィンドウを最小化しました");
           }
         }
-      };
+      }); };
       const up = () => {
+        if (raf) cancelAnimationFrame(raf);
         removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+        document.body.classList.remove("wm-dragging"); d.el.style.willChange = "";
+        if (moved) applyRect(d, r);   // transform移動を確定
         showPrev(null);
         if (moved && side === "max") maximize(d);
         else if (moved && side) snap(d, side);
@@ -5498,8 +5513,7 @@ const WM = (() => {
   const at = document.createElement("div"); at.id = "wmAltTab"; document.body.appendChild(at);
   let atList = [], atIdx = 0;
   function altTab(shift) {
-    atList = defs.filter((d) => isOpen(d))
-      .sort((a, b) => (+b.el.style.zIndex || 0) - (+a.el.style.zIndex || 0));
+    atList = mru.filter((d) => isOpen(d));
     if (atList.length < 2) return;
     atIdx = at.classList.contains("open")
       ? (atIdx + (shift ? -1 : 1) + atList.length) % atList.length : 1;
@@ -5549,9 +5563,14 @@ const WM = (() => {
 
   /* ---- 外部から開かれた場合の同期（サイドバー/スタートメニュー/トレイ等） ---- */
   defs.forEach((d) => {
+    let wasOpen = d.el.classList.contains("open");
     new MutationObserver(() => {
-      if (isVisible(d) && active !== d && d.el.classList.contains("open")) focus(d);
-      syncTask();
+      const nowOpen = d.el.classList.contains("open");
+      // open への遷移時だけ前面化。wm-inactive 等の変更で反応すると
+      // 非アクティブ化された側が前面化し直して Z順が壊れるため。
+      if (nowOpen && !wasOpen && isVisible(d)) focus(d);
+      else syncTask();
+      wasOpen = nowOpen;
     }).observe(d.el, { attributes: true, attributeFilter: ["class"] });
   });
 
@@ -5567,14 +5586,15 @@ const WM = (() => {
       d.prev = s.rect || null;
       if (s.state === "max") maximize(d);
       else if (s.state === "snapL" || s.state === "snapR") snap(d, s.state);
-      if (s.z) { d.el.style.zIndex = s.z; zTop = Math.max(zTop, s.z); }
+      d.savedZ = s.z || 0;
       if (d.id !== "main" && s.open && location.hash !== "#dev") openWin(d);
       if (s.min) d.el.classList.add("wm-min");
       if (d.id === "main" && s.min) d.el.classList.add("minimized");
     }
   });
-  focusNext(null);
-  if (isVisible(W.main) && !active) focus(W.main);
+  mru.length = 0;
+  [...defs].sort((a, b) => (b.savedZ || 0) - (a.savedZ || 0)).forEach((d) => mru.push(d));
+  applyZ();
   syncTask();
   addEventListener("resize", () => defs.forEach((d) => {
     if (d.state === "max") maximize(d);
