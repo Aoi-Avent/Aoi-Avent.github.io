@@ -630,6 +630,12 @@ body[data-theme="vista"] .dev-card{background:rgba(255,255,255,.85);border-color
 .dev-card h2 a:hover{text-decoration:underline}
 .dev-card p{margin:0;color:#444;font-size:12.5px;line-height:1.55;flex:1}
 .dev-card .meta{color:#777;font-size:11.5px;display:flex;gap:10px;flex-wrap:wrap}
+.dev-game-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.dev-game{border:1px solid #d4d0c8;border-radius:6px;padding:8px;background:#fffdf6;display:flex;flex-direction:column;gap:5px}
+body[data-theme="vista"] .dev-game{background:rgba(255,255,255,.85);border-color:rgba(140,175,205,.55);border-radius:7px}
+.dev-game img{width:100%;aspect-ratio:3/4;object-fit:cover;object-position:top;border-radius:3px;background:#e8e4da}
+.dev-game h2{margin:0;font-size:12.5px;line-height:1.4}
+.dev-game .meta{color:#777;font-size:11px;display:flex;gap:6px;flex-wrap:wrap}
 .dev-empty{color:#666;font-size:13px;line-height:1.8;padding:18px 4px}
 @media (max-width:900px){
   #devWindow{width:calc(100vw - 12px);top:6px;height:calc(100vh - var(--taskbar-h) - 12px)}
@@ -1187,6 +1193,67 @@ $("#themeVista").addEventListener("click", () => setTheme("vista"));
 $("#smTheme").addEventListener("click", () =>
   setTheme(document.body.dataset.theme === "xp" ? "vista" : "xp"));
 setTheme(store.get("aoi-start-theme", "xp") === "vista" ? "vista" : "xp");
+
+
+function devRenderGames() {
+  const g = devData.games || { items: [], stats: {} };
+  const items = g.items || [], st = g.stats || {};
+  const consoles = [...new Set(items.map((i) => i.console).filter(Boolean))].sort();
+  const genres = [...new Set(items.map((i) => i.genre).filter(Boolean))].sort();
+  const q = devGameQuery.toLowerCase();
+  let list = items.filter((i) =>
+    (!q || i.title.toLowerCase().includes(q)) &&
+    (!devGameConsole || i.console === devGameConsole) &&
+    (!devGameGenre || i.genre === devGameGenre));
+  if (devGameSort === "date") list = list.slice().sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999"));
+  else if (devGameSort === "dateDesc") list = list.slice().sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  else if (devGameSort === "price") list = list.slice().sort((a, b) => (b.price || 0) - (a.price || 0));
+  else list = list.slice().sort((a, b) => a.title.localeCompare(b.title, "ja"));
+  const genreText = Object.entries(st.byGenre || {}).sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `${k} ${v}`).join(" / ");
+  $("#devBody").innerHTML = `
+    <div class="dev-tools">
+      <input type="search" id="devGameSearch" placeholder="ゲームを検索" value="${esc(devGameQuery)}" style="flex:1;min-width:160px">
+      <select id="devGameConsole"><option value="">すべての機種</option>
+        ${consoles.map((c) => `<option ${c === devGameConsole ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      <select id="devGameGenre"><option value="">すべてのジャンル</option>
+        ${genres.map((c) => `<option ${c === devGameGenre ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      <select id="devGameSort">
+        <option value="title" ${devGameSort === "title" ? "selected" : ""}>タイトル順</option>
+        <option value="date" ${devGameSort === "date" ? "selected" : ""}>発売日（古い順）</option>
+        <option value="dateDesc" ${devGameSort === "dateDesc" ? "selected" : ""}>発売日（新しい順）</option>
+        <option value="price" ${devGameSort === "price" ? "selected" : ""}>購入金額順</option>
+      </select>
+    </div>
+    <div style="color:#666;font-size:12px;margin:0 0 10px">
+      全${st.count || items.length}件中 ${list.length}件を表示 ・ 合計購入金額 ${(st.totalPrice || 0).toLocaleString()}円
+      <span class="dev-badge">開発者用モード限定</span><br>${esc(genreText)}
+    </div>` +
+    (list.length ? `<div class="dev-game-grid">${list.map((i) => `
+      <article class="dev-game">
+        ${i.img ? `<img loading="lazy" alt="" src="${esc(i.img)}" onerror="this.style.display='none'">` : ""}
+        <h2>${esc(i.title)}</h2>
+        <div class="meta">
+          ${i.console ? `<span>${esc(i.console)}</span>` : ""}
+          ${i.genre ? `<span>${esc(i.genre)}</span>` : ""}
+          ${i.date ? `<span>${esc(i.date)}</span>` : ""}
+          ${i.price ? `<span>${i.price.toLocaleString()}円</span>` : ""}
+          ${i.surugaya ? `<a href="${esc(i.surugaya)}" target="_blank" rel="noopener">駿河屋</a>` : ""}
+          ${i.yahoo ? `<a href="${esc(i.yahoo)}" target="_blank" rel="noopener">ヤフオク</a>` : ""}
+        </div>
+      </article>`).join("")}</div>`
+      : '<div class="dev-empty">該当するゲームがありません。</div>');
+  const si = $("#devGameSearch");
+  si.addEventListener("input", () => {
+    devGameQuery = si.value.trim();
+    const pos = si.selectionStart;
+    devRenderGames();
+    const n = $("#devGameSearch"); n.focus(); n.setSelectionRange(pos, pos);
+  });
+  $("#devGameConsole").addEventListener("change", (e) => { devGameConsole = e.target.value; devRenderGames(); });
+  $("#devGameGenre").addEventListener("change", (e) => { devGameGenre = e.target.value; devRenderGames(); });
+  $("#devGameSort").addEventListener("change", (e) => { devGameSort = e.target.value; devRenderGames(); });
+}
 
 /* ---------- ウィンドウ操作 ---------- */
 const win = $("#window");
@@ -3238,6 +3305,7 @@ const DEV_CID = "331082631376-i59ad9fm9uc6sshdfub4ndaptuoa8sti.apps.googleuserco
 const DEV_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 let devOpen = false, devData = null, devPanel = "timeline", devState = "未取得";
 let devTlQuery = "", devTlMonth = "";
+let devGameQuery = "", devGameConsole = "", devGameGenre = "", devGameSort = "title";
 
 const DEV_PANELS = [
   { id: "timeline", label: "タイムライン", render: devRenderTimeline },
@@ -3246,7 +3314,8 @@ const DEV_PANELS = [
   { id: "picture", label: "ピクチャ", works: "picture" },
   { id: "movie", label: "ムービー", works: "movie" },
   { id: "dtp", label: "DTP", works: "dtp" },
-  { id: "document", label: "ドキュメント", works: "document" }
+  { id: "document", label: "ドキュメント", works: "document" },
+  { id: "games", label: "ゲーム", render: devRenderGames }
 ];
 
 function devSetState(text) {
@@ -3461,6 +3530,67 @@ function devRenderWorks(key) {
         devCardHtml(w.title, w.desc,
           `<span class="dev-badge">${w.public ? "公開" : "開発者用モード限定"}</span>`, w.url)).join("")}</div>`
     : '<div class="dev-empty">作品がまだ登録されていません。</div>';
+}
+
+
+function devRenderGames() {
+  const g = devData.games || { items: [], stats: {} };
+  const items = g.items || [], st = g.stats || {};
+  const consoles = [...new Set(items.map((i) => i.console).filter(Boolean))].sort();
+  const genres = [...new Set(items.map((i) => i.genre).filter(Boolean))].sort();
+  const q = devGameQuery.toLowerCase();
+  let list = items.filter((i) =>
+    (!q || i.title.toLowerCase().includes(q)) &&
+    (!devGameConsole || i.console === devGameConsole) &&
+    (!devGameGenre || i.genre === devGameGenre));
+  if (devGameSort === "date") list = list.slice().sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999"));
+  else if (devGameSort === "dateDesc") list = list.slice().sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  else if (devGameSort === "price") list = list.slice().sort((a, b) => (b.price || 0) - (a.price || 0));
+  else list = list.slice().sort((a, b) => a.title.localeCompare(b.title, "ja"));
+  const genreText = Object.entries(st.byGenre || {}).sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `${k} ${v}`).join(" / ");
+  $("#devBody").innerHTML = `
+    <div class="dev-tools">
+      <input type="search" id="devGameSearch" placeholder="ゲームを検索" value="${esc(devGameQuery)}" style="flex:1;min-width:160px">
+      <select id="devGameConsole"><option value="">すべての機種</option>
+        ${consoles.map((c) => `<option ${c === devGameConsole ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      <select id="devGameGenre"><option value="">すべてのジャンル</option>
+        ${genres.map((c) => `<option ${c === devGameGenre ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      <select id="devGameSort">
+        <option value="title" ${devGameSort === "title" ? "selected" : ""}>タイトル順</option>
+        <option value="date" ${devGameSort === "date" ? "selected" : ""}>発売日（古い順）</option>
+        <option value="dateDesc" ${devGameSort === "dateDesc" ? "selected" : ""}>発売日（新しい順）</option>
+        <option value="price" ${devGameSort === "price" ? "selected" : ""}>購入金額順</option>
+      </select>
+    </div>
+    <div style="color:#666;font-size:12px;margin:0 0 10px">
+      全${st.count || items.length}件中 ${list.length}件を表示 ・ 合計購入金額 ${(st.totalPrice || 0).toLocaleString()}円
+      <span class="dev-badge">開発者用モード限定</span><br>${esc(genreText)}
+    </div>` +
+    (list.length ? `<div class="dev-game-grid">${list.map((i) => `
+      <article class="dev-game">
+        ${i.img ? `<img loading="lazy" alt="" src="${esc(i.img)}" onerror="this.style.display='none'">` : ""}
+        <h2>${esc(i.title)}</h2>
+        <div class="meta">
+          ${i.console ? `<span>${esc(i.console)}</span>` : ""}
+          ${i.genre ? `<span>${esc(i.genre)}</span>` : ""}
+          ${i.date ? `<span>${esc(i.date)}</span>` : ""}
+          ${i.price ? `<span>${i.price.toLocaleString()}円</span>` : ""}
+          ${i.surugaya ? `<a href="${esc(i.surugaya)}" target="_blank" rel="noopener">駿河屋</a>` : ""}
+          ${i.yahoo ? `<a href="${esc(i.yahoo)}" target="_blank" rel="noopener">ヤフオク</a>` : ""}
+        </div>
+      </article>`).join("")}</div>`
+      : '<div class="dev-empty">該当するゲームがありません。</div>');
+  const si = $("#devGameSearch");
+  si.addEventListener("input", () => {
+    devGameQuery = si.value.trim();
+    const pos = si.selectionStart;
+    devRenderGames();
+    const n = $("#devGameSearch"); n.focus(); n.setSelectionRange(pos, pos);
+  });
+  $("#devGameConsole").addEventListener("change", (e) => { devGameConsole = e.target.value; devRenderGames(); });
+  $("#devGameGenre").addEventListener("change", (e) => { devGameGenre = e.target.value; devRenderGames(); });
+  $("#devGameSort").addEventListener("change", (e) => { devGameSort = e.target.value; devRenderGames(); });
 }
 
 /* ---------- ウィンドウ操作 ---------- */
