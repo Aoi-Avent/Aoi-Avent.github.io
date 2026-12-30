@@ -757,6 +757,19 @@ const FALLBACK = [
   archived: false, fork: false, topics: []
 }));
 
+
+/* リポジトリ配下の単独ページ（API一覧に出ないもの） */
+const EXTRA_PAGES = [{
+  name: "yt-summarizer",
+  description: "YouTube要約 — 動画URLを貼るだけでキーポイントとタイムスタンプ付きハイライトを生成",
+  language: "HTML", pushed_at: "2026-12-30", has_pages: false,
+  html_url: "https://github.com/" + USER + "/yt-history-archive",
+  homepage: "https://aoi-avent.github.io/yt-history-archive/summarizer.html",
+  stargazers_count: 0, forks_count: 0, open_issues_count: 0,
+  archived: false, fork: false, topics: []
+}];
+const withExtra = (list) => [...EXTRA_PAGES, ...list.filter((r) => !EXTRA_PAGES.some((e) => e.name === r.name))];
+
 const LANG_COLORS = {HTML:"#e34c26",JavaScript:"#f1e05a",TypeScript:"#3178c6",CSS:"#563d7c",
   Python:"#3572A5",C:"#555555","C++":"#f34b7d","C#":"#178600",Shell:"#89e051",Vue:"#41b883"};
 
@@ -779,7 +792,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 };
 
-let repos = FALLBACK.slice();
+let repos = withExtra(FALLBACK);
 let filter = "pages", query = "", sortBy = "updated", listView = false;
 let selected = null, fetchedAt = null, stale = true;
 let pins = new Set(store.get("aoi-start-pins", []));
@@ -1005,12 +1018,12 @@ function toast(title, body) {
 async function fetchRepos(force) {
   const cached = store.get(CACHE_KEY, null);
   if (!force && cached && Date.now() - cached.ts < CACHE_TTL) {
-    repos = cached.repos; fetchedAt = cached.ts; stale = false;
+    repos = withExtra(cached.repos); fetchedAt = cached.ts; stale = false;
     if (cached.rate != null) $("#rateText").textContent = "API 残り " + cached.rate + " 回/時";
     render();
     return;
   }
-  if (cached) { repos = cached.repos; fetchedAt = cached.ts; stale = true; render(); }
+  if (cached) { repos = withExtra(cached.repos); fetchedAt = cached.ts; stale = true; render(); }
   const btn = $("#refreshBtn");
   btn.disabled = true;
   btn.innerHTML = '<span class="spin">↻</span> 更新中';
@@ -1020,7 +1033,7 @@ async function fetchRepos(force) {
     if (rate != null) $("#rateText").textContent = "API 残り " + rate + " 回/時";
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
-    repos = data.filter((r) => !r.private);
+    repos = withExtra(data.filter((r) => !r.private));
     fetchedAt = Date.now(); stale = false;
     store.set(CACHE_KEY, { ts: fetchedAt, repos, rate });
     render();
