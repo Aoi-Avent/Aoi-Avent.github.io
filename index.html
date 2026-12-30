@@ -636,6 +636,28 @@ body[data-theme="vista"] .dev-game{background:rgba(255,255,255,.85);border-color
 .dev-game img{width:100%;aspect-ratio:3/4;object-fit:cover;object-position:top;border-radius:3px;background:#e8e4da}
 .dev-game h2{margin:0;font-size:12.5px;line-height:1.4}
 .dev-game .meta{color:#777;font-size:11px;display:flex;gap:6px;flex-wrap:wrap}
+
+.game-app{font-size:13px}
+.game-app table{border-collapse:collapse;width:100%;margin-top:14px;background:#fffdf6}
+body[data-theme="vista"] .game-app table{background:rgba(255,255,255,.85)}
+.game-app th,.game-app td{border:1px solid #d4d0c8;padding:6px;text-align:left;vertical-align:middle}
+.game-app input,.game-app select,.game-app textarea{font:inherit;font-size:12.5px;padding:4px 6px;margin:2px 2px 2px 0;border:1px solid #b9b4a4;border-radius:3px;background:#fff}
+.game-app .thumbbtn{margin:0;padding:0;border:1px dashed #bbb;background:#f6f6f6;width:120px;height:56px;cursor:pointer;display:flex;align-items:center;justify-content:center;color:#888;overflow:hidden}
+.game-app .thumb{width:120px;height:56px;object-fit:cover;display:block}
+.game-app .thumb.cover{object-fit:contain;background:#eee}
+.game-app .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);align-items:center;justify-content:center;z-index:200}
+.game-app .modal.open{display:flex}
+.game-app .modal .box{background:#ece9d8;padding:18px;width:min(520px,92vw);max-height:88vh;overflow:auto;border-radius:8px;border:2px solid #2450c8}
+body[data-theme="vista"] .game-app .modal .box{background:rgba(240,248,255,.96);border-color:#1c5d8a}
+.game-app .modal.wide .box{width:min(760px,94vw)}
+.game-app .modal img.preview{width:100%;max-height:240px;object-fit:contain;background:#eee;display:block;margin-bottom:10px}
+.game-app .modal input[type=text],.game-app .modal input[type=password],.game-app .modal select,.game-app .modal input[type=date]{width:100%;box-sizing:border-box;margin-bottom:8px}
+.game-app .hint{font-size:12px;color:#666;margin:4px 0 8px}
+.game-app .cand{display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin:4px 0;padding:4px;cursor:pointer}
+.game-app .cand img{width:92px;height:43px;object-fit:cover;flex:none;background:#eee}
+.game-app .cand img.cover{object-fit:contain}
+.game-app .reviewrow{border-top:1px solid #ccc;padding:8px 0}
+.game-app #g_summary,.game-app #g_status{margin:10px 0 0;color:#444;font-size:13px}
 .dev-empty{color:#666;font-size:13px;line-height:1.8;padding:18px 4px}
 @media (max-width:900px){
   #devWindow{width:calc(100vw - 12px);top:6px;height:calc(100vh - var(--taskbar-h) - 12px)}
@@ -1195,64 +1217,1488 @@ $("#smTheme").addEventListener("click", () =>
 setTheme(store.get("aoi-start-theme", "xp") === "vista" ? "vista" : "xp");
 
 
+
+/* ===== ゲームソフト管理（拡張機能 v1.2.0 を移植） =====
+   保存先: IndexedDB（aoi-dev / gamesDb・gamesSettings）。初回は dev-data.json の games から取り込む。
+   APIキーはブラウザ内（IndexedDB）のみに保存。Drive書き戻しは次段階。 */
+const GAME_HTML = `\n\n\n\n<input id="g_name" placeholder="ゲームタイトル">\n<input id="g_reledate" type="date">\n\n<select id="g_gaming">\n<option value="">ゲーム機選択</option>\n<option value="ファミコン (NES)">ファミコン(NES)</option>\n<option value="PCエンジン (PCE)">PCエンジン(PCE)</option>\n<option value="メガドライブ [Genesis] (MD)">メガドライブ [Genesis] (MD)</option>\n<option value="スーパーファミコン (SNES)">スーパーファミコン(SNES)</option>\n<option value="ネオジオ・NEO-GEO">ネオジオ・NEO-GEO</option>\n<option value="メガCD (Sega CD)">メガCD (Sega CD)</option>\n<option value="スーパー32X (32X)">スーパー32X (32X)</option>\n<option value="CD-ROM2 / SUPER CD-ROM2">CD-ROM2/SUPER CD-ROM2</option>\n<option value="Play Station プレイステーション (PS1)">Play Station プレイステーション(PS1)</option>\n<option value="SEGA SATURN (SS)">SEGA SATURN (SS)</option>\n<option value="NINTENDO64 (N64)">NINTENDO64 (N64)</option>\n<option value="PC-FX">PC-FX</option>\n<option value="Dreamcast (DC)">Dreamcast (DC)</option>\n<option value="Play Station 2 (PS2)">Play Station 2 (PS2)</option>\n<option value="ニンテンドー ゲームキューブ (GC)">ニンテンドー ゲームキューブ (GC)</option>\n<option value="Xbox">Xbox</option>\n<option value="Xbox 360">Xbox 360</option>\n<option value="PlayStation 3 (PS3)">PlayStation 3 (PS3)</option>\n<option value="Wii">Wii</option>\n<option value="Wii U">Wii U</option>\n<option value="PlayStation 4 (PS4)">PlayStation 4 (PS4)</option>\n<option value="Xbox One">Xbox One</option>\n<option value="Nintendo Switch">Nintendo Switch</option>\n<option value="PC (Steam)">PC (Steam)</option>\n<option disabled>---携帯ゲーム機---</option>\n<option value="ゲームボーイ・カラー (GB / GBC)">ゲームボーイ・カラー (GB / GBC)</option>\n<option value="ゲームギア (GG)">ゲームギア (GG)</option>\n<option value="ネオジオポケット">ネオジオポケット</option>\n<option value="ゲームボーイアドバンス (GBA)">ゲームボーイアドバンス (GBA)</option>\n<option value="ワンダースワン">ワンダースワン</option>\n<option value="Nintendo DS (DS)">Nintendo DS (DS)</option>\n<option value="PlayStation Portable (PSP)">PlayStation Portable (PSP)</option>\n<option value="Nintendo 3DS (3DS)">Nintendo 3DS (3DS)</option>\n<option value="PlayStation Vita (PSV)">PlayStation Vita (PSV)</option>\n</select>\n\n<select id="g_genre">\n<option value="">ジャンル選択</option>\n<option value="ロールプレイング(RPG)">ロールプレイング(RPG)</option>\n<option value="アクション(ACT)">アクション(ACT)</option>\n<option value="アドベンチャー(ADV)">アドベンチャー(ADV)</option>\n<option value="シューティング(STG/SHT)">シューティング(STG/SHT)</option>\n<option value="シミュレーション(SLG/SIM)">シミュレーション(SLG/SIM)</option>\n<option value="パズル(PZL/PUZ)">パズル(PZL/PUZ)</option>\n<option value="スポーツ(SPG/SPT)">スポーツ(SPG/SPT)</option>\n<option value="レース(RCG/RCE)">レース(RCG/RCE)</option>\n<option value="音楽ゲーム">音楽ゲーム</option>\n</select>\n\n<input id="g_purchase" placeholder="購入金額">\n<input id="g_shop" placeholder="駿河屋">\n<input id="g_yahoo" placeholder="ヤフオク">\n<input id="g_thumb" placeholder="サムネイル(SteamのURL/AppID/画像URL)">\n\n<button class="tbtn" id="g_btnAdd">追加</button>\n<button class="tbtn" id="g_btnCsv">CSVダウンロード</button>\n<button class="tbtn" id="g_btnJsonOut">JSON書き出し</button>\n<button class="tbtn" id="g_btnJsonIn">JSON読み込み</button>\n<button class="tbtn" id="g_btnBulk">未設定を一括取得（画像・メタ）</button>\n<button class="tbtn" id="g_btnSettings">設定</button>\n<input type="file" id="g_jsonFile" accept=".json,application/json" style="display:none">\n\n<br><br>\n<textarea id="g_bulkText" rows="5" cols="50" placeholder="1行に1タイトル"></textarea>\n<select id="g_bulkGaming"></select>\n<button class="tbtn" id="g_btnBulkPaste">クリップボードから貼り付け</button>\n<button class="tbtn" id="g_btnBulkAdd">まとめて追加</button>\n<label><input type="checkbox" id="g_bulkAuto"> 追加後に画像・メタを自動取得</label>\n<div id="g_bulkInfo"></div>\n\n<br><br>\n\n<input id="g_search" placeholder="検索...">\n<select id="g_platformFilter"></select>\n\n<div id="g_status"></div>\n<div id="g_summary"></div>\n\n<table>\n<thead>\n<tr>\n<th>ID</th>\n<th>画像</th>\n<th>タイトル</th>\n<th>発売日</th>\n<th>ゲーム機</th>\n<th>ジャンル</th>\n<th>購入金額</th>\n<th>駿河屋</th>\n<th>ヤフオク</th>\n<th>操作</th>\n</tr>\n</thead>\n<tbody id="g_tableBody"></tbody>\n</table>\n\n<!-- サムネイル設定 -->\n<div class="modal" id="g_thumbModal">\n<div class="box">\n<h3 id="g_thumbTitle"></h3>\n<img class="preview" id="g_thumbPreview" alt="">\n<input type="text" id="g_thumbInput" placeholder="SteamストアのURL / AppID / 画像URL">\n<div class="hint">SteamストアURL(…/app/数字/…)またはAppIDを入れると公式ヘッダー画像を表示します。</div>\n<input type="text" id="g_thumbNameEn" placeholder="英語名(任意・RAWG検索用)">\n<button class="tbtn" id="g_thumbApply">適用</button>\n<button class="tbtn" id="g_thumbAuto">Steamから自動検索</button>\n<button class="tbtn" id="g_thumbRawg">RAWGで検索</button>\n<button class="tbtn" id="g_thumbIgdb">IGDBで検索</button>\n<button class="tbtn" id="g_thumbFileBtn">ファイルから選ぶ</button>\n<button class="tbtn" id="g_thumbOpen">Steamで開く</button>\n<button class="tbtn" id="g_thumbClear">画像を外す</button>\n<button class="tbtn" id="g_thumbClose">閉じる</button>\n<input type="file" id="g_thumbFile" accept="image/*" style="display:none">\n<div id="g_candList"></div>\n</div>\n</div>\n\n<!-- 設定 -->\n<div class="modal" id="g_settingsModal">\n<div class="box">\n<h3>設定</h3>\n<input type="text" id="g_rawgKey" placeholder="RAWG APIキー" autocomplete="off">\n<div class="hint">キーはこのブラウザ内にのみ保存され、JSON/CSVには含まれません。</div>\n<button class="tbtn" id="g_rawgSave">保存</button>\n<button class="tbtn" id="g_rawgTest">接続テスト</button>\n<button class="tbtn" id="g_rawgClose">閉じる</button>\n<div id="g_rawgMsg" class="hint"></div>\n<hr>\n<input type="text" id="g_igdbId" placeholder="IGDB(Twitch) Client ID" autocomplete="off">\n<input type="password" id="g_igdbSecret" placeholder="IGDB(Twitch) Client Secret" autocomplete="off">\n<div class="hint">Client ID・Secret・トークンはこのブラウザ内にのみ保存され、JSON/CSVには含まれません。</div>\n<button class="tbtn" id="g_igdbSave">保存</button>\n<button class="tbtn" id="g_igdbTest">接続テスト</button>\n<div id="g_igdbMsg" class="hint"></div>\n</div>\n</div>\n\n<!-- 編集 -->\n<div class="modal" id="g_editModal">\n<div class="box">\n<h3>編集</h3>\n<input type="text" id="g_e_name" placeholder="タイトル">\n<input type="date" id="g_e_reledate">\n<select id="g_e_gaming">\n<option value="">ゲーム機選択</option>\n<option value="ファミコン (NES)">ファミコン(NES)</option>\n<option value="PCエンジン (PCE)">PCエンジン(PCE)</option>\n<option value="メガドライブ [Genesis] (MD)">メガドライブ [Genesis] (MD)</option>\n<option value="スーパーファミコン (SNES)">スーパーファミコン(SNES)</option>\n<option value="ネオジオ・NEO-GEO">ネオジオ・NEO-GEO</option>\n<option value="メガCD (Sega CD)">メガCD (Sega CD)</option>\n<option value="スーパー32X (32X)">スーパー32X (32X)</option>\n<option value="CD-ROM2 / SUPER CD-ROM2">CD-ROM2/SUPER CD-ROM2</option>\n<option value="Play Station プレイステーション (PS1)">Play Station プレイステーション(PS1)</option>\n<option value="SEGA SATURN (SS)">SEGA SATURN (SS)</option>\n<option value="NINTENDO64 (N64)">NINTENDO64 (N64)</option>\n<option value="PC-FX">PC-FX</option>\n<option value="Dreamcast (DC)">Dreamcast (DC)</option>\n<option value="Play Station 2 (PS2)">Play Station 2 (PS2)</option>\n<option value="ニンテンドー ゲームキューブ (GC)">ニンテンドー ゲームキューブ (GC)</option>\n<option value="Xbox">Xbox</option>\n<option value="Xbox 360">Xbox 360</option>\n<option value="PlayStation 3 (PS3)">PlayStation 3 (PS3)</option>\n<option value="Wii">Wii</option>\n<option value="Wii U">Wii U</option>\n<option value="PlayStation 4 (PS4)">PlayStation 4 (PS4)</option>\n<option value="Xbox One">Xbox One</option>\n<option value="Nintendo Switch">Nintendo Switch</option>\n<option value="PC (Steam)">PC (Steam)</option>\n<option disabled>---携帯ゲーム機---</option>\n<option value="ゲームボーイ・カラー (GB / GBC)">ゲームボーイ・カラー (GB / GBC)</option>\n<option value="ゲームギア (GG)">ゲームギア (GG)</option>\n<option value="ネオジオポケット">ネオジオポケット</option>\n<option value="ゲームボーイアドバンス (GBA)">ゲームボーイアドバンス (GBA)</option>\n<option value="ワンダースワン">ワンダースワン</option>\n<option value="Nintendo DS (DS)">Nintendo DS (DS)</option>\n<option value="PlayStation Portable (PSP)">PlayStation Portable (PSP)</option>\n<option value="Nintendo 3DS (3DS)">Nintendo 3DS (3DS)</option>\n<option value="PlayStation Vita (PSV)">PlayStation Vita (PSV)</option>\n</select>\n<select id="g_e_genre">\n<option value="">ジャンル選択</option>\n<option value="ロールプレイング(RPG)">ロールプレイング(RPG)</option>\n<option value="アクション(ACT)">アクション(ACT)</option>\n<option value="アドベンチャー(ADV)">アドベンチャー(ADV)</option>\n<option value="シューティング(STG/SHT)">シューティング(STG/SHT)</option>\n<option value="シミュレーション(SLG/SIM)">シミュレーション(SLG/SIM)</option>\n<option value="パズル(PZL/PUZ)">パズル(PZL/PUZ)</option>\n<option value="スポーツ(SPG/SPT)">スポーツ(SPG/SPT)</option>\n<option value="レース(RCG/RCE)">レース(RCG/RCE)</option>\n<option value="音楽ゲーム">音楽ゲーム</option>\n</select>\n<input type="text" id="g_e_purchase" placeholder="購入金額">\n<input type="text" id="g_e_shop" placeholder="駿河屋">\n<input type="text" id="g_e_yahoo" placeholder="ヤフオク">\n<button class="tbtn" id="g_editSave">保存</button>\n<button class="tbtn" id="g_editCancel">キャンセル</button>\n</div>\n</div>\n\n<!-- 一括取得の確認 -->\n<div class="modal wide" id="g_reviewModal">\n<div class="box">\n<h3>候補から選んでください</h3>\n<div class="hint">タイトルが完全一致しなかったものです。正しいものを選ぶか、スキップしてください。</div>\n<div id="g_reviewList"></div>\n<button class="tbtn" id="g_reviewClose">閉じる</button>\n</div>\n</div>\n\n<p class="hint"><a href="https://rawg.io" target="_blank" rel="noopener">Data from RAWG</a> / <a href="https://www.igdb.com" target="_blank" rel="noopener">Data from IGDB</a></p>\n\n`;
+let gApp = null;
+async function gStoreGet(keys) {
+  const out = {};
+  for (const k of keys) {
+    out[k] = await devIdb("readonly", (st) => st.get("games_" + k)).catch(() => null);
+  }
+  return out;
+}
+async function gStoreSet(obj) {
+  for (const [k, v] of Object.entries(obj)) {
+    await devIdb("readwrite", (st) => st.put(v, "games_" + k)).catch(() => {});
+  }
+}
 function devRenderGames() {
-  const g = devData.games || { items: [], stats: {} };
-  const items = g.items || [], st = g.stats || {};
-  const consoles = [...new Set(items.map((i) => i.console).filter(Boolean))].sort();
-  const genres = [...new Set(items.map((i) => i.genre).filter(Boolean))].sort();
-  const q = devGameQuery.toLowerCase();
-  let list = items.filter((i) =>
-    (!q || i.title.toLowerCase().includes(q)) &&
-    (!devGameConsole || i.console === devGameConsole) &&
-    (!devGameGenre || i.genre === devGameGenre));
-  if (devGameSort === "date") list = list.slice().sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999"));
-  else if (devGameSort === "dateDesc") list = list.slice().sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-  else if (devGameSort === "price") list = list.slice().sort((a, b) => (b.price || 0) - (a.price || 0));
-  else list = list.slice().sort((a, b) => a.title.localeCompare(b.title, "ja"));
-  const genreText = Object.entries(st.byGenre || {}).sort((a, b) => b[1] - a[1])
-    .map(([k, v]) => `${k} ${v}`).join(" / ");
-  $("#devBody").innerHTML = `
-    <div class="dev-tools">
-      <input type="search" id="devGameSearch" placeholder="ゲームを検索" value="${esc(devGameQuery)}" style="flex:1;min-width:160px">
-      <select id="devGameConsole"><option value="">すべての機種</option>
-        ${consoles.map((c) => `<option ${c === devGameConsole ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
-      <select id="devGameGenre"><option value="">すべてのジャンル</option>
-        ${genres.map((c) => `<option ${c === devGameGenre ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
-      <select id="devGameSort">
-        <option value="title" ${devGameSort === "title" ? "selected" : ""}>タイトル順</option>
-        <option value="date" ${devGameSort === "date" ? "selected" : ""}>発売日（古い順）</option>
-        <option value="dateDesc" ${devGameSort === "dateDesc" ? "selected" : ""}>発売日（新しい順）</option>
-        <option value="price" ${devGameSort === "price" ? "selected" : ""}>購入金額順</option>
-      </select>
-    </div>
-    <div style="color:#666;font-size:12px;margin:0 0 10px">
-      全${st.count || items.length}件中 ${list.length}件を表示 ・ 合計購入金額 ${(st.totalPrice || 0).toLocaleString()}円
-      <span class="dev-badge">開発者用モード限定</span><br>${esc(genreText)}
-    </div>` +
-    (list.length ? `<div class="dev-game-grid">${list.map((i) => `
-      <article class="dev-game">
-        ${i.img ? `<img loading="lazy" alt="" src="${esc(i.img)}" onerror="this.style.display='none'">` : ""}
-        <h2>${esc(i.title)}</h2>
-        <div class="meta">
-          ${i.console ? `<span>${esc(i.console)}</span>` : ""}
-          ${i.genre ? `<span>${esc(i.genre)}</span>` : ""}
-          ${i.date ? `<span>${esc(i.date)}</span>` : ""}
-          ${i.price ? `<span>${i.price.toLocaleString()}円</span>` : ""}
-          ${i.surugaya ? `<a href="${esc(i.surugaya)}" target="_blank" rel="noopener">駿河屋</a>` : ""}
-          ${i.yahoo ? `<a href="${esc(i.yahoo)}" target="_blank" rel="noopener">ヤフオク</a>` : ""}
-        </div>
-      </article>`).join("")}</div>`
-      : '<div class="dev-empty">該当するゲームがありません。</div>');
-  const si = $("#devGameSearch");
-  si.addEventListener("input", () => {
-    devGameQuery = si.value.trim();
-    const pos = si.selectionStart;
-    devRenderGames();
-    const n = $("#devGameSearch"); n.focus(); n.setSelectionRange(pos, pos);
+  $("#devBody").innerHTML = '<div class="game-app">' + GAME_HTML + "</div>";
+  if (!gApp) {
+    gApp = (() => {
+"use strict";
+/* ゲームソフト管理アプリ (Chrome拡張版) */
+
+const RAWG_API = "https://api.rawg.io/api";
+const RAWG_ORIG_PREFIX = "https://media.rawg.io/media/games/";
+const RAWG_RESIZE_PREFIX = "https://media.rawg.io/media/resize/420/-/games/";
+// ゲーム機 → RAWGプラットフォームID (記憶ベース。RAWGの /platforms の結果で要検証)
+const RAWG_PLATFORM = {
+  "PC (Steam)": "4",
+  "PlayStation 4 (PS4)": "18",
+  "Xbox One": "1",
+  "Nintendo Switch": "7",
+  "PlayStation 3 (PS3)": "16",
+  "Xbox 360": "14",
+  "Wii U": "10",
+  "Wii": "11",
+  "Play Station 2 (PS2)": "15",
+  "Xbox": "80",
+  "ニンテンドー ゲームキューブ (GC)": "105",
+  "NINTENDO64 (N64)": "83",
+  "スーパーファミコン (SNES)": "79",
+  "ファミコン (NES)": "49",
+  "Dreamcast (DC)": "106",
+  "SEGA SATURN (SS)": "107",
+  "Play Station プレイステーション (PS1)": "27",
+  "メガドライブ [Genesis] (MD)": "167",
+  "Nintendo DS (DS)": "9",
+  "Nintendo 3DS (3DS)": "8",
+  "PlayStation Portable (PSP)": "17",
+  "PlayStation Vita (PSV)": "19",
+  "ゲームボーイアドバンス (GBA)": "24",
+  "ゲームボーイ・カラー (GB / GBC)": "43,26",
+  "ゲームギア (GG)": "77"
+};
+
+const $ = id => document.getElementById(id);
+let db = [];
+let busy = false;
+let thumbTargetId = null;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* ===== データ保存 ===== */
+function normRec(d, fallbackId){
+  d = d || {};
+  return {
+    id: Number.isFinite(Number(d.id)) && Number(d.id) > 0 ? Number(d.id) : fallbackId,
+    name: String(d.name ?? ""),
+    reledate: String(d.reledate ?? ""),
+    gaming: String(d.gaming ?? ""),
+    genre: String(d.genre ?? ""),
+    purchase: Number(d.purchase) || 0,
+    shop: String(d.shop ?? ""),
+    yahoo: String(d.yahoo ?? ""),
+    appid: Number(d.appid) || 0,
+    img: String(d.img ?? ""),
+    rawgId: Number(d.rawgId) || 0,
+    igdbId: Number(d.igdbId) || 0,
+    thumbUrl: String(d.thumbUrl ?? ""),
+    nameEn: String(d.nameEn ?? ""),
+    metaDone: Number(d.metaDone) || 0
+  };
+}
+
+function normList(list){
+  const out = [];
+  const used = new Set();
+  let next = 1;
+  (Array.isArray(list) ? list : []).forEach(raw => {
+    if(!raw || typeof raw !== "object") return;
+    const r = normRec(raw, 0);
+    if(!r.name) return;
+    if(!r.id || used.has(r.id)){
+      while(used.has(next)) next++;
+      r.id = next;
+    }
+    used.add(r.id);
+    out.push(r);
   });
-  $("#devGameConsole").addEventListener("change", (e) => { devGameConsole = e.target.value; devRenderGames(); });
-  $("#devGameGenre").addEventListener("change", (e) => { devGameGenre = e.target.value; devRenderGames(); });
-  $("#devGameSort").addEventListener("change", (e) => { devGameSort = e.target.value; devRenderGames(); });
+  return out;
+}
+
+async function save(){
+  try{
+    await gStoreSet({db});
+  }catch(e){
+    alert("保存に失敗しました: " + (e && e.message ? e.message : e));
+  }
+}
+
+function nextId(){
+  return db.length ? Math.max(...db.map(d => d.id)) + 1 : 1;
+}
+
+/* ===== 設定 ===== */
+let settings = {};
+
+async function loadSettings(){
+  try{
+    const r = await gStoreGet(["settings"]);
+    settings = (r.settings && typeof r.settings === "object") ? r.settings : {};
+  }catch(e){ console.error(e); settings = {}; }
+  return settings;
+}
+
+async function saveSettings(patch){
+  settings = Object.assign({}, settings, patch || {});
+  try{ await gStoreSet({settings}); }catch(e){ console.error(e); }
+}
+
+/* ===== 一括追加 ===== */
+function parseTitles(text){
+  const seen = new Set();
+  const out = [];
+  String(text || "").split(/\r\n|\r|\n/).forEach(line => {
+    let t = line.trim();
+    t = t.replace(/^[・\-*•]\s*/, "");
+    t = t.replace(/^\d+\s*[.)．、]\s*/, "");
+    t = t.trim();
+    if(!t) return;
+    const k = norm(t);
+    if(!k || seen.has(k)) return;
+    seen.add(k);
+    out.push(t);
+  });
+  return out;
+}
+
+function splitBulk(){
+  const titles = parseTitles($("g_bulkText").value);
+  const exist = new Set(db.map(d => norm(d.name)));
+  const add = [], dup = [];
+  titles.forEach(t => (exist.has(norm(t)) ? dup : add).push(t));
+  return {add, dup};
+}
+
+function updateBulkInfo(){
+  const {add, dup} = splitBulk();
+  $("g_bulkInfo").textContent = $("g_bulkText").value.trim()
+    ? `${add.length}件を追加予定 / 既存と重複 ${dup.length}件` : "";
+}
+
+async function bulkAddTitles(){
+  const {add, dup} = splitBulk();
+  if(!add.length){
+    $("g_status").textContent = dup.length
+      ? `0件追加 / ${dup.length}件は既存と重複のためスキップ` : "追加するタイトルがありません";
+    return;
+  }
+  if(!confirm(`${add.length}件を追加します。よろしいですか？`)) return;
+  const gaming = $("g_bulkGaming").value;
+  let id = nextId();
+  const added = [];
+  add.forEach(name => {
+    const rec = normRec({id: id, name, gaming, purchase: 0}, id);
+    db.push(rec);
+    added.push(rec);
+    id++;
+  });
+  await save();
+  await saveSettings({lastGaming: gaming});
+  $("g_bulkText").value = "";
+  updateBulkInfo();
+  render();
+  let msg = `${add.length}件追加 / ${dup.length}件は既存と重複のためスキップ`;
+  if(dup.length){
+    msg += "：" + dup.slice(0, 10).join("、") + (dup.length > 10 ? " ほか" : "");
+  }
+  $("g_status").textContent = msg;
+  if($("g_bulkAuto").checked){
+    await bulkFetch(added, {auto: true, prefix: msg + " → "});
+  }
+}
+
+async function bulkPaste(){
+  try{
+    const t = await navigator.clipboard.readText();
+    const cur = $("g_bulkText").value;
+    $("g_bulkText").value = cur ? cur.replace(/\s+$/, "") + "\n" + t : t;
+    updateBulkInfo();
+  }catch(e){
+    alert("クリップボードを読み取れませんでした: " + (e && e.message ? e.message : e));
+  }
+}
+
+/* ===== 表示 ===== */
+function getThumbUrls(d){
+  const urls = [];
+  if(d.img) urls.push(d.img);
+  if(d.appid){
+    urls.push("https://cdn.cloudflare.steamstatic.com/steam/apps/" + d.appid + "/header.jpg");
+    urls.push("https://cdn.akamai.steamstatic.com/steam/apps/" + d.appid + "/header.jpg");
+  }
+  if(d.thumbUrl){
+    urls.push(d.thumbUrl);
+    if(d.thumbUrl.startsWith(RAWG_RESIZE_PREFIX)){
+      urls.push(RAWG_ORIG_PREFIX + d.thumbUrl.slice(RAWG_RESIZE_PREFIX.length)); // 縮小版が表示できない場合は元画像
+    }
+  }
+  return urls;
+}
+
+/* ===== Steam詳細取得 ===== */
+// 通信エラー(HTTP異常など)は例外、取得できない場合は null を返す。
+// 返り値: { headerImage, data }  ※dataはappdetailsのdata全体(P3で発売日・ジャンルに使う)
+async function fetchSteamDetails(appid){
+  const url = "https://store.steampowered.com/api/appdetails?appids=" + encodeURIComponent(appid) + "&l=japanese&cc=jp";
+  const r = await fetch(url);
+  if(!r.ok) throw new Error("HTTP " + r.status);
+  const j = await r.json();
+  const e = j && j[String(appid)];
+  if(!e || !e.success || !e.data) return null;
+  return {headerImage: e.data.header_image ? String(e.data.header_image) : "", data: e.data};
+}
+
+async function safeSteamDetails(appid){
+  try{ return await fetchSteamDetails(appid); }
+  catch(e){ console.error(e); return null; }
+}
+
+function candThumb(c){
+  return c.tiny_image || ("https://cdn.cloudflare.steamstatic.com/steam/apps/" + c.id + "/capsule_184x69.jpg");
+}
+
+// appid設定 + thumbUrl保存(header_image優先、なければ候補のtiny_image等)。保存・再描画は呼び出し側。
+async function setAppId(item, appid, fallbackThumb){
+  item.appid = Number(appid);
+  item.img = "";
+  const det = await safeSteamDetails(item.appid);
+  item.thumbUrl = (det && det.headerImage) || fallbackThumb || "";
+}
+
+/* 既存データの自動修復 (同一セッションで1タイトル1回、通信は直列・400ms間隔) */
+const repairTried = new Set();
+let repairChain = Promise.resolve();
+let repairFailStreak = 0;
+
+function scheduleRepair(d){
+  if(repairTried.has(d.id) || repairFailStreak >= 3) return;
+  repairTried.add(d.id);
+  repairChain = repairChain.then(async () => {
+    if(repairFailStreak >= 3) return;
+    try{
+      const det = await fetchSteamDetails(d.appid);
+      repairFailStreak = 0;
+      if(det && det.headerImage){
+        d.thumbUrl = det.headerImage;
+        await save();
+        render();
+      }
+    }catch(e){
+      repairFailStreak++;
+      console.error(e);
+    }
+    await sleep(400);
+  });
+}
+
+function markCover(img){
+  img.classList.toggle("cover", /\/t_cover_/.test(img.src));
+}
+
+function makeThumb(d){
+  const btn = document.createElement("button");
+  btn.className = "thumbbtn";
+  btn.title = "クリックで画像を設定";
+  btn.addEventListener("click", () => openThumb(d.id));
+  const urls = getThumbUrls(d);
+  if(urls.length){
+    const img = new Image();
+    img.className = "thumb";
+    img.loading = "lazy";
+    let i = 0;
+    img.onerror = () => {
+      i++;
+      if(i < urls.length){ img.src = urls[i]; markCover(img); }
+      else {
+        img.remove();
+        btn.textContent = "＋";
+        if(d.appid > 0 && !d.thumbUrl) scheduleRepair(d);
+      }
+    };
+    img.src = urls[0];
+    markCover(img);
+    btn.appendChild(img);
+  }else{
+    btn.textContent = "＋";
+  }
+  return btn;
+}
+
+function td(content){
+  const c = document.createElement("td");
+  if(content instanceof Node) c.appendChild(content);
+  else c.textContent = content;
+  return c;
+}
+
+function render(){
+  const keyword = $("g_search").value.toLowerCase();
+  const pf = $("g_platformFilter").value;
+  const body = $("g_tableBody");
+  body.textContent = "";
+
+  const sorted = [...db].sort((a, b) => (a.reledate || "").localeCompare(b.reledate || ""));
+  const list = sorted.filter(d =>
+    (!pf || d.gaming === pf) && (
+      d.name.toLowerCase().includes(keyword) ||
+      d.gaming.toLowerCase().includes(keyword) ||
+      d.genre.toLowerCase().includes(keyword)
+    )
+  );
+
+  list.forEach(d => {
+    const row = document.createElement("tr");
+    row.appendChild(td(String(d.id)));
+    row.appendChild(td(makeThumb(d)));
+    row.appendChild(td(d.name));
+    row.appendChild(td(d.reledate));
+    row.appendChild(td(d.gaming));
+    row.appendChild(td(d.genre));
+    row.appendChild(td(d.purchase.toLocaleString() + "円"));
+    row.appendChild(td(d.shop));
+    row.appendChild(td(d.yahoo));
+
+    const ops = document.createElement("div");
+    const be = document.createElement("button");
+    be.textContent = "編集";
+    be.addEventListener("click", () => openEdit(d.id));
+    const bd = document.createElement("button");
+    bd.textContent = "削除";
+    bd.addEventListener("click", () => deleteData(d.id));
+    ops.appendChild(be);
+    ops.appendChild(bd);
+    row.appendChild(td(ops));
+    body.appendChild(row);
+  });
+
+  const total = list.reduce((s, d) => s + d.purchase, 0);
+  $("g_summary").textContent = list.length + "件表示 / 全" + db.length + "件 / 表示分の購入金額合計 " + total.toLocaleString() + "円";
+}
+
+/* ===== 追加・編集・削除 ===== */
+function parseThumb(text){
+  text = (text || "").trim();
+  if(!text) return null;
+  if(/^\d+$/.test(text)) return {appid: Number(text), img: ""};
+  const m = text.match(/store\.steampowered\.com\/app\/(\d+)/);
+  if(m) return {appid: Number(m[1]), img: ""};
+  if(/^https?:\/\//i.test(text) || /^data:image\//i.test(text)) return {img: text, appid: 0};
+  return null;
+}
+
+async function addData(){
+  const name = $("g_name").value.trim();
+  if(!name){ alert("タイトルを入力してください"); return; }
+  const rec = normRec({
+    id: nextId(),
+    name,
+    reledate: $("g_reledate").value,
+    gaming: $("g_gaming").value,
+    genre: $("g_genre").value,
+    purchase: Number($("g_purchase").value) || 0,
+    shop: $("g_shop").value,
+    yahoo: $("g_yahoo").value
+  }, nextId());
+  const t = parseThumb($("g_thumb").value);
+  if(t) Object.assign(rec, t);
+  db.push(rec);
+  await save();
+  ["name","reledate","gaming","genre","purchase","shop","yahoo","thumb"].forEach(k => { $(k).value = ""; });
+  render();
+}
+
+async function deleteData(id){
+  if(confirm("削除しますか？")){
+    db = db.filter(d => d.id !== id);
+    await save();
+    render();
+  }
+}
+
+let editTargetId = null;
+
+function setSelectValue(sel, value){
+  if(value && ![...sel.options].some(o => o.value === value)){
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = value;
+    sel.appendChild(o);
+  }
+  sel.value = value || "";
+}
+
+function openEdit(id){
+  const d = db.find(x => x.id === id);
+  if(!d) return;
+  editTargetId = id;
+  $("g_e_name").value = d.name;
+  $("g_e_reledate").value = d.reledate;
+  setSelectValue($("g_e_gaming"), d.gaming);
+  setSelectValue($("g_e_genre"), d.genre);
+  $("g_e_purchase").value = d.purchase;
+  $("g_e_shop").value = d.shop;
+  $("g_e_yahoo").value = d.yahoo;
+  $("g_editModal").classList.add("open");
+}
+
+function closeEdit(){
+  $("g_editModal").classList.remove("open");
+  editTargetId = null;
+}
+
+async function saveEdit(){
+  const d = db.find(x => x.id === editTargetId);
+  if(!d) return;
+  const name = $("g_e_name").value.trim();
+  if(!name){ alert("タイトルを入力してください"); return; }
+  d.name = name;
+  d.reledate = $("g_e_reledate").value;
+  d.gaming = $("g_e_gaming").value;
+  d.genre = $("g_e_genre").value;
+  d.purchase = Number($("g_e_purchase").value) || 0;
+  d.shop = $("g_e_shop").value;
+  d.yahoo = $("g_e_yahoo").value;
+  await save();
+  render();
+  closeEdit();
+}
+
+/* ===== CSV / JSON ===== */
+function q(v){ return '"' + String(v ?? "").replace(/"/g, '""') + '"'; }
+
+function download(filename, blob){
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+}
+
+function downloadCSV(){
+  let csv = "ID,タイトル,発売日,ゲーム機,ジャンル,購入金額,駿河屋,ヤフオク\n";
+  db.forEach(d => {
+    csv += [d.id, q(d.name), d.reledate, q(d.gaming), q(d.genre), d.purchase, q(d.shop), q(d.yahoo)].join(",") + "\n";
+  });
+  download("game_data.csv", new Blob(["\uFEFF" + csv], {type: "text/csv"}));
+}
+
+function downloadJSON(){
+  const data = JSON.stringify({app: "game-software-manager", version: 1, db}, null, 1);
+  download("game_data_backup.json", new Blob([data], {type: "application/json"}));
+}
+
+function importJSON(file){
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try{
+      const parsed = JSON.parse(reader.result);
+      const list = normList(Array.isArray(parsed) ? parsed : parsed.db);
+      if(!list.length){ alert("読み込めるデータがありませんでした"); return; }
+      if(!confirm("現在のデータ(" + db.length + "件)を、読み込んだデータ(" + list.length + "件)で置き換えます。よろしいですか？")) return;
+      db = list;
+      await save();
+      render();
+    }catch(e){
+      alert("JSONを読み込めませんでした: " + e.message);
+    }
+  };
+  reader.readAsText(file);
+}
+
+/* ===== Steam検索 ===== */
+function norm(s){
+  return String(s || "").normalize("NFKC").toLowerCase()
+    .replace(/[™®©]/g, "")
+    .replace(/[\s\-–—:：・!！?？'’"“”()（）\[\]【】,.，。]/g, "");
+}
+
+async function steamSearch(term){
+  const url = "https://store.steampowered.com/api/storesearch/?term=" + encodeURIComponent(term) + "&l=japanese&cc=jp";
+  const r = await fetch(url);
+  if(!r.ok) throw new Error("HTTP " + r.status);
+  const j = await r.json();
+  const items = Array.isArray(j.items) ? j.items : [];
+  return items.filter(i => !i.type || i.type === "app").slice(0, 6);
+}
+
+async function searchWithFallback(name){
+  let res = await steamSearch(name);
+  if(!res.length){
+    const short = name.split(/[:：\-–(（\[【]/)[0].trim();
+    if(short && short !== name) res = await steamSearch(short);
+  }
+  return res;
+}
+
+function candidateButton(c, onPick){
+  const b = document.createElement("button");
+  b.className = "cand";
+  const img = new Image();
+  img.src = candThumb(c);
+  img.alt = "";
+  const t = document.createElement("span");
+  t.textContent = c.name + " (AppID " + c.id + ")";
+  b.appendChild(img);
+  b.appendChild(t);
+  b.addEventListener("click", () => onPick(c));
+  return b;
+}
+
+/* ===== サムネイル設定 ===== */
+function openThumb(id){
+  const item = db.find(d => d.id === id);
+  if(!item) return;
+  thumbTargetId = id;
+  $("g_thumbTitle").textContent = item.name;
+  $("g_thumbInput").value = item.appid ? String(item.appid) : (item.img && !item.img.startsWith("data:") ? item.img : "");
+  $("g_candList").textContent = "";
+  $("g_thumbNameEn").value = item.nameEn || "";
+  $("g_thumbRawg").style.fontWeight = "";
+  refreshPreview(item);
+  $("g_thumbModal").classList.add("open");
+}
+
+function refreshPreview(item){
+  const img = $("g_thumbPreview");
+  const urls = getThumbUrls(item);
+  if(!urls.length){ img.removeAttribute("src"); img.style.display = "none"; return; }
+  img.style.display = "block";
+  let i = 0;
+  img.onerror = () => { i++; if(i < urls.length) img.src = urls[i]; else img.style.display = "none"; };
+  img.src = urls[0];
+}
+
+function closeThumb(){
+  $("g_thumbModal").classList.remove("open");
+  thumbTargetId = null;
+}
+
+async function applyThumb(){
+  const item = db.find(d => d.id === thumbTargetId);
+  if(!item) return;
+  const t = parseThumb($("g_thumbInput").value);
+  if(!t){ alert("SteamのURL、AppID、または画像URL(http...)を入力してください"); return; }
+  Object.assign(item, t);
+  item.thumbUrl = "";
+  if(t.appid){
+    const det = await safeSteamDetails(t.appid);
+    if(det && det.headerImage) item.thumbUrl = det.headerImage;
+  }
+  await save();
+  render();
+  closeThumb();
+}
+
+async function clearThumb(){
+  const item = db.find(d => d.id === thumbTargetId);
+  if(!item) return;
+  item.img = "";
+  item.appid = 0;
+  item.thumbUrl = "";
+  await save();
+  render();
+  closeThumb();
+}
+
+function openSteamPage(){
+  const item = db.find(d => d.id === thumbTargetId);
+  if(!item) return;
+  const url = item.appid
+    ? "https://store.steampowered.com/app/" + item.appid + "/"
+    : "https://store.steampowered.com/search/?term=" + encodeURIComponent(item.name);
+  window.open(url, "_blank");
+}
+
+async function autoSearchOne(){
+  const item = db.find(d => d.id === thumbTargetId);
+  if(!item) return;
+  const box = $("g_candList");
+  box.textContent = "検索中…";
+  const hint = item.gaming !== "PC (Steam)"
+    ? "ゲーム機が「PC (Steam)」ではありません。「RAWGで検索」のほうが見つかりやすいです。" : "";
+  $("g_thumbRawg").style.fontWeight = hint ? "bold" : "";
+  try{
+    const res = await searchWithFallback(item.name);
+    box.textContent = "";
+    if(hint){
+      const h = document.createElement("div");
+      h.className = "hint";
+      h.textContent = hint;
+      box.appendChild(h);
+    }
+    if(!res.length){
+      box.appendChild(document.createTextNode("候補が見つかりませんでした(Steamにないタイトルの可能性があります)"));
+      return;
+    }
+    res.forEach(c => box.appendChild(candidateButton(c, async pick => {
+      await setAppId(item, pick.id, candThumb(pick));
+      await save();
+      render();
+      closeThumb();
+    })));
+  }catch(e){
+    box.textContent = "検索に失敗しました: " + e.message;
+  }
+}
+
+function loadThumbFile(input){
+  const file = input.files && input.files[0];
+  const item = db.find(d => d.id === thumbTargetId);
+  if(!file || !item) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const w = Math.min(320, img.width);
+      const h = Math.round(img.height * w / img.width);
+      const canvas = document.createElement("canvas");
+      canvas.width = w; canvas.height = h;
+      canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+      item.img = canvas.toDataURL("image/jpeg", 0.75);
+      item.appid = 0;
+      item.thumbUrl = "";
+      save().then(() => { render(); closeThumb(); });
+    };
+    img.onerror = () => alert("画像を読み込めませんでした");
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+  input.value = "";
+}
+
+/* ===== RAWG ===== */
+function rawgKey(){ return String((settings && settings.rawgKey) || "").trim(); }
+
+function rawgError(status){
+  let e;
+  if(status === 401 || status === 403) e = new Error("キーが正しくありません");
+  else if(status === 429) e = new Error("上限超過です");
+  else e = new Error("HTTP " + status);
+  e.status = status;
+  return e;
+}
+
+function shrinkRawgImage(url){
+  url = String(url || "");
+  return url.startsWith(RAWG_ORIG_PREFIX) ? RAWG_RESIZE_PREFIX + url.slice(RAWG_ORIG_PREFIX.length) : url;
+}
+
+async function rawgSearch(term, platformId){
+  const key = rawgKey();
+  if(!key) throw new Error("APIキーが未設定です");
+  let url = RAWG_API + "/games?key=" + encodeURIComponent(key) + "&search=" + encodeURIComponent(term) + "&page_size=6";
+  if(platformId) url += "&platforms=" + platformId;
+  const r = await fetch(url);
+  if(!r.ok) throw rawgError(r.status);
+  const j = await r.json();
+  return (Array.isArray(j.results) ? j.results : []).map(g => ({
+    id: g.id,
+    name: String(g.name || ""),
+    released: String(g.released || ""),
+    image: String(g.background_image || ""),
+    platforms: (Array.isArray(g.platforms) ? g.platforms : []).map(p => p && p.platform && p.platform.name).filter(Boolean),
+    genres: (Array.isArray(g.genres) ? g.genres : []).map(x => x && x.slug).filter(Boolean)
+  }));
+}
+
+async function rawgSearchWithFallback(item){
+  const pid = RAWG_PLATFORM[item.gaming] || "";
+  let res = await rawgSearch(item.name, pid);
+  if(!res.length && pid){
+    await sleep(400);
+    res = await rawgSearch(item.name, "");
+  }
+  if(!res.length && item.nameEn){
+    await sleep(400);
+    res = await rawgSearch(item.nameEn, "");
+  }
+  return res;
+}
+
+function validDate(s){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ""));
+  if(!m) return false;
+  const y = +m[1], mo = +m[2], d = +m[3];
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  return y >= 1970 && t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d;
+}
+
+function mapRawgGenre(slugs){
+  const set = new Set(slugs || []);
+  const rules = [
+    ["レース(RCG/RCE)", ["racing"]],
+    ["スポーツ(SPG/SPT)", ["sports"]],
+    ["ロールプレイング(RPG)", ["role-playing-games-rpg"]],
+    ["シューティング(STG/SHT)", ["shooter"]],
+    ["パズル(PZL/PUZ)", ["puzzle"]],
+    ["シミュレーション(SLG/SIM)", ["simulation", "strategy"]],
+    ["アドベンチャー(ADV)", ["adventure"]],
+    ["アクション(ACT)", ["action", "platformer", "fighting", "arcade"]]
+  ];
+  for(const [genre, keys] of rules){
+    if(keys.some(k => set.has(k))) return genre;
+  }
+  return "";
+}
+
+function applyRawgMeta(item, r){
+  if(!item.reledate && validDate(r.released)) item.reledate = r.released;
+  if(!item.genre){
+    const g = mapRawgGenre(r.genres);
+    if(g) item.genre = g;
+  }
+  item.metaDone = 1;
+}
+
+function rawgCandidateButton(c, onPick){
+  const b = document.createElement("button");
+  b.className = "cand";
+  const img = new Image();
+  img.onerror = () => { if(c.image && img.src !== c.image) img.src = c.image; };
+  img.src = shrinkRawgImage(c.image);
+  img.alt = "";
+  const t = document.createElement("span");
+  const year = c.released ? c.released.slice(0, 4) : "年不明";
+  t.textContent = c.name + " (" + year + " / " + (c.platforms.slice(0, 3).join(", ") || "機種不明") + ")";
+  b.appendChild(img);
+  b.appendChild(t);
+  b.addEventListener("click", () => onPick(c));
+  return b;
+}
+
+async function rawgSearchOne(){
+  const item = db.find(d => d.id === thumbTargetId);
+  if(!item) return;
+  item.nameEn = $("g_thumbNameEn").value.trim();
+  const box = $("g_candList");
+  if(!rawgKey()){
+    box.textContent = "設定でAPIキーを入力してください";
+    openSettings();
+    return;
+  }
+  await save();
+  box.textContent = "RAWGで検索中…";
+  try{
+    const res = (await rawgSearchWithFallback(item)).slice(0, 3);
+    box.textContent = "";
+    if(!res.length){ box.textContent = "候補が見つかりませんでした(英語名を入れると見つかる場合があります)"; return; }
+    res.forEach(c => box.appendChild(rawgCandidateButton(c, async pick => {
+      item.rawgId = pick.id;
+      item.thumbUrl = shrinkRawgImage(pick.image);
+      item.appid = 0;
+      item.img = "";
+      applyRawgMeta(item, pick);
+      await save();
+      render();
+      closeThumb();
+    })));
+  }catch(e){
+    box.textContent = "検索に失敗しました: " + e.message;
+  }
+}
+
+/* ===== 設定画面 ===== */
+function openSettings(){
+  $("g_rawgKey").value = rawgKey();
+  $("g_rawgMsg").textContent = "";
+  $("g_igdbId").value = String((settings && settings.igdbClientId) || "");
+  $("g_igdbSecret").value = String((settings && settings.igdbSecret) || "");
+  $("g_igdbMsg").textContent = "";
+  $("g_settingsModal").classList.add("open");
+}
+
+async function rawgSaveKey(){
+  await saveSettings({rawgKey: $("g_rawgKey").value.trim()});
+  $("g_rawgMsg").textContent = "保存しました";
+}
+
+async function rawgTestKey(){
+  const key = $("g_rawgKey").value.trim();
+  const msg = $("g_rawgMsg");
+  if(!key){ msg.textContent = "キーが正しくありません"; return; }
+  msg.textContent = "接続テスト中…";
+  try{
+    const r = await fetch(RAWG_API + "/games?key=" + encodeURIComponent(key) + "&page_size=1");
+    msg.textContent = r.ok ? "接続成功" : rawgError(r.status).message;
+  }catch(e){
+    msg.textContent = "通信に失敗しました: " + e.message;
+  }
+}
+
+/* ===== IGDB ===== */
+// 本アプリのゲーム機 → IGDBの機種名に含まれる文字 (記憶ベース・未検証。先頭が "=" のものは完全一致)
+const IGDB_PLATFORM = {
+  "PC (Steam)": ["PC (Microsoft Windows)"],
+  "Nintendo Switch": ["Nintendo Switch"],
+  "PlayStation 4 (PS4)": ["PlayStation 4"],
+  "Xbox One": ["Xbox One"],
+  "PlayStation 3 (PS3)": ["PlayStation 3"],
+  "Xbox 360": ["Xbox 360"],
+  "Wii U": ["Wii U"],
+  "Wii": ["=Wii"],
+  "Play Station 2 (PS2)": ["PlayStation 2"],
+  "Play Station プレイステーション (PS1)": ["=PlayStation"],
+  "Xbox": ["=Xbox"],
+  "ニンテンドー ゲームキューブ (GC)": ["GameCube"],
+  "NINTENDO64 (N64)": ["Nintendo 64"],
+  "スーパーファミコン (SNES)": ["Super Nintendo"],
+  "ファミコン (NES)": ["=Nintendo Entertainment System"],
+  "Dreamcast (DC)": ["Dreamcast"],
+  "SEGA SATURN (SS)": ["Sega Saturn"],
+  "メガドライブ [Genesis] (MD)": ["Sega Mega Drive"],
+  "Nintendo DS (DS)": ["=Nintendo DS"],
+  "Nintendo 3DS (3DS)": ["Nintendo 3DS"],
+  "PlayStation Portable (PSP)": ["PlayStation Portable"],
+  "PlayStation Vita (PSV)": ["PlayStation Vita"],
+  "ゲームボーイアドバンス (GBA)": ["Game Boy Advance"],
+  "ゲームボーイ・カラー (GB / GBC)": ["Game Boy Color"],
+  "ゲームギア (GG)": ["Sega Game Gear"],
+  "ワンダースワン": ["WonderSwan"],
+  "PCエンジン (PCE)": ["TurboGrafx-16", "PC Engine"]
+};
+
+function igdbCred(){
+  return {
+    id: String((settings && settings.igdbClientId) || "").trim(),
+    secret: String((settings && settings.igdbSecret) || "").trim()
+  };
+}
+
+function igdbReady(){
+  const c = igdbCred();
+  return !!(c.id && c.secret);
+}
+
+function igdbError(msg, status){
+  const e = new Error(msg);
+  if(status) e.status = status;
+  return e;
+}
+
+async function igdbToken(force){
+  const c = igdbCred();
+  if(!c.id || !c.secret) throw igdbError("設定でIGDBのClient IDとSecretを入力してください");
+  const exp = Number(settings.igdbTokenExp) || 0;
+  if(!force && settings.igdbToken && exp - Date.now() >= 86400000) return String(settings.igdbToken);
+  const url = "https://id.twitch.tv/oauth2/token?client_id=" + encodeURIComponent(c.id) +
+    "&client_secret=" + encodeURIComponent(c.secret) + "&grant_type=client_credentials";
+  const r = await fetch(url, {method: "POST"});
+  if(r.status === 400 || r.status === 401 || r.status === 403){
+    const ae = igdbError("Client IDまたはSecretが正しくありません", r.status);
+    ae.auth = true;
+    throw ae;
+  }
+  if(!r.ok) throw igdbError("HTTP " + r.status, r.status);
+  const j = await r.json();
+  if(!j || !j.access_token) throw igdbError("トークンを取得できませんでした");
+  await saveSettings({
+    igdbToken: String(j.access_token),
+    igdbTokenExp: Date.now() + (Number(j.expires_in) || 0) * 1000
+  });
+  return String(j.access_token);
+}
+
+async function igdbQuery(endpoint, body){
+  let token = await igdbToken(false);
+  const call = () => fetch("https://api.igdb.com/v4/" + endpoint, {
+    method: "POST",
+    headers: {
+      "Client-ID": igdbCred().id,
+      "Authorization": "Bearer " + token,
+      "Content-Type": "text/plain",
+      "Accept": "application/json"
+    },
+    body: body
+  });
+  let r = await call();
+  if(r.status === 401){
+    token = await igdbToken(true);
+    r = await call();
+  }
+  if(r.status === 429){
+    await sleep(1000);
+    r = await call();
+    if(r.status === 429) throw igdbError("上限超過です", 429);
+  }
+  if(r.status === 401 || r.status === 403){
+    const ae = igdbError("認証に失敗しました(HTTP " + r.status + ")", r.status);
+    ae.auth = true;
+    throw ae;
+  }
+  if(!r.ok) throw igdbError("HTTP " + r.status, r.status);
+  return await r.json();
+}
+
+function igdbPlatMatch(name, keys){
+  name = String(name || "");
+  return (keys || []).some(k => k.charAt(0) === "=" ? name === k.slice(1) : name.includes(k));
+}
+
+function igdbUnixToDate(sec){
+  const n = Number(sec);
+  if(!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n * 1000);
+  if(isNaN(d.getTime())) return "";
+  const s = d.toISOString().slice(0, 10);
+  return validDate(s) ? s : "";
+}
+
+function igdbReleased(g, keys){
+  const rds = (Array.isArray(g.release_dates) ? g.release_dates : []).filter(rd => rd && Number(rd.date) > 0);
+  const matched = keys.length
+    ? rds.filter(rd => rd.platform && rd.platform.name && igdbPlatMatch(rd.platform.name, keys))
+    : [];
+  const isJp = rd => {
+    try{
+      if(Number(rd.region) === 5) return true;
+      const rr = rd.release_region;
+      return !!rr && /japan/i.test(String(rr.region));
+    }catch(e){ return false; }
+  };
+  const oldest = arr => arr.length ? Math.min(...arr.map(rd => Number(rd.date))) : 0;
+  return igdbUnixToDate(oldest(matched.filter(isJp))) ||
+    igdbUnixToDate(oldest(matched)) ||
+    igdbUnixToDate(g.first_release_date);
+}
+
+async function igdbSearch(term, platformName){
+  const t = String(term || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const body = 'search "' + t + '";\n' +
+    'fields name,first_release_date,cover.image_id,genres.slug,platforms.name,alternative_names.name,' +
+    'release_dates.date,release_dates.platform.name,release_dates.region,release_dates.release_region.region;\n' +
+    'where parent_game = null;\n' +
+    'limit 10;';
+  const arr = await igdbQuery("games", body);
+  const keys = IGDB_PLATFORM[platformName] || [];
+  const hit = [], rest = [];
+  (Array.isArray(arr) ? arr : []).forEach(g => {
+    if(!g) return;
+    const plats = (Array.isArray(g.platforms) ? g.platforms : []).map(p => p && p.name).filter(Boolean);
+    const x = {g, plats};
+    (keys.length && plats.some(n => igdbPlatMatch(n, keys)) ? hit : rest).push(x);
+  });
+  return hit.concat(rest).slice(0, 6).map(({g, plats}) => ({
+    id: Number(g.id),
+    name: String(g.name || ""),
+    altNames: (Array.isArray(g.alternative_names) ? g.alternative_names : []).map(a => a && a.name).filter(Boolean),
+    released: igdbReleased(g, keys),
+    image: (g.cover && g.cover.image_id)
+      ? "https://images.igdb.com/igdb/image/upload/t_cover_big/" + g.cover.image_id + ".jpg" : "",
+    genres: (Array.isArray(g.genres) ? g.genres : []).map(x => x && x.slug).filter(Boolean),
+    platforms: plats
+  }));
+}
+
+async function igdbSearchWithFallback(item){
+  let res = await igdbSearch(item.name, item.gaming);
+  if(!res.length && item.nameEn){
+    await sleep(400);
+    res = await igdbSearch(item.nameEn, item.gaming);
+  }
+  return res;
+}
+
+function mapIgdbGenre(slugs){
+  const set = new Set(slugs || []);
+  const rules = [
+    ["音楽ゲーム", ["music"]],
+    ["レース(RCG/RCE)", ["racing"]],
+    ["スポーツ(SPG/SPT)", ["sport"]],
+    ["ロールプレイング(RPG)", ["role-playing-rpg"]],
+    ["シューティング(STG/SHT)", ["shooter"]],
+    ["パズル(PZL/PUZ)", ["puzzle"]],
+    ["シミュレーション(SLG/SIM)", ["simulator", "strategy", "real-time-strategy-rts", "turn-based-strategy-tbs", "tactical"]],
+    ["アドベンチャー(ADV)", ["adventure", "point-and-click", "visual-novel"]],
+    ["アクション(ACT)", ["fighting", "platform", "hack-and-slash-beat-em-up", "arcade"]]
+  ];
+  for(const [genre, keys] of rules){
+    if(keys.some(k => set.has(k))) return genre;
+  }
+  return "";
+}
+
+function applyIgdbMeta(item, c){
+  if(c.released && !item.reledate) item.reledate = c.released;
+  if(!item.genre){
+    const g = mapIgdbGenre(c.genres);
+    if(g) item.genre = g;
+  }
+  item.metaDone = 1;
+}
+
+function igdbCandidateButton(c, onPick){
+  const b = document.createElement("button");
+  b.className = "cand";
+  const img = new Image();
+  img.src = c.image;
+  img.alt = "";
+  markCover(img);
+  const t = document.createElement("span");
+  const year = c.released ? c.released.slice(0, 4) : "年不明";
+  t.textContent = c.name + " (" + year + " / " + (c.platforms.slice(0, 3).join(", ") || "機種不明") + ")";
+  b.appendChild(img);
+  b.appendChild(t);
+  b.addEventListener("click", () => onPick(c));
+  return b;
+}
+
+async function igdbSearchOne(){
+  const item = db.find(d => d.id === thumbTargetId);
+  if(!item) return;
+  item.nameEn = $("g_thumbNameEn").value.trim();
+  const box = $("g_candList");
+  if(!igdbReady()){
+    box.textContent = "設定でIGDBのClient IDとSecretを入力してください";
+    openSettings();
+    return;
+  }
+  await save();
+  box.textContent = "IGDBで検索中…";
+  try{
+    const res = await igdbSearchWithFallback(item);
+    box.textContent = "";
+    if(!res.length){ box.textContent = "候補が見つかりませんでした(英語名を入れると見つかる場合があります)"; return; }
+    res.forEach(c => box.appendChild(igdbCandidateButton(c, async pick => {
+      item.igdbId = pick.id;
+      item.thumbUrl = pick.image;
+      item.appid = 0;
+      item.rawgId = 0;
+      item.img = "";
+      applyIgdbMeta(item, pick);
+      await save();
+      render();
+      closeThumb();
+    })));
+  }catch(e){
+    box.textContent = "検索に失敗しました: " + e.message;
+  }
+}
+
+async function igdbSaveKeys(){
+  const id = $("g_igdbId").value.trim();
+  const sec = $("g_igdbSecret").value.trim();
+  const cur = igdbCred();
+  const patch = {igdbClientId: id, igdbSecret: sec};
+  if(id !== cur.id || sec !== cur.secret){ patch.igdbToken = ""; patch.igdbTokenExp = 0; }
+  await saveSettings(patch);
+  $("g_igdbMsg").textContent = "保存しました";
+}
+
+async function igdbTestConn(){
+  const msg = $("g_igdbMsg");
+  await igdbSaveKeys();
+  msg.textContent = "接続テスト中…";
+  try{
+    await igdbQuery("games", "fields name; limit 1;");
+    msg.textContent = "接続できました";
+  }catch(e){
+    msg.textContent = (e && e.message) ? e.message : String(e);
+  }
+}
+
+/* ===== 一括取得(画像・メタ統合) ===== */
+function needImage(d){ return !d.img && !d.appid && !d.thumbUrl && !d.igdbId && !d.rawgId; }
+function needMeta(d){ return !d.metaDone && (!d.reledate || !d.genre); }
+function isBulkTarget(d){ return needImage(d) || needMeta(d); }
+
+function sameTitle(candName, d){
+  const k = norm(candName);
+  return !!k && (k === norm(d.name) || (!!d.nameEn && k === norm(d.nameEn)));
+}
+
+function fillSteamMeta(item, data){
+  if(!item.reledate){
+    const v = parseSteamDate(data);
+    if(v) item.reledate = v;
+  }
+  if(!item.genre){
+    const g = mapSteamGenre(data);
+    if(g) item.genre = g;
+  }
+  item.metaDone = 1;
+}
+
+async function rawgGameById(id){
+  const key = rawgKey();
+  if(!key) throw new Error("APIキーが未設定です");
+  const r = await fetch(RAWG_API + "/games/" + encodeURIComponent(id) + "?key=" + encodeURIComponent(key));
+  if(r.status === 404) return null;
+  if(!r.ok) throw rawgError(r.status);
+  const g = await r.json();
+  return {
+    id: g.id,
+    name: String(g.name || ""),
+    released: String(g.released || ""),
+    image: String(g.background_image || ""),
+    platforms: [],
+    genres: (Array.isArray(g.genres) ? g.genres : []).map(x => x && x.slug).filter(Boolean)
+  };
+}
+
+// 候補を選んだ(または完全一致した)ときの反映。画像は wantImg のときだけ設定、メタは空欄のみ補完。
+async function applyPick(item, c, wantImg){
+  if(c.src === "igdb"){
+    if(wantImg){
+      item.igdbId = Number(c.id);
+      item.thumbUrl = c.image || "";
+      item.appid = 0;
+      item.rawgId = 0;
+      item.img = "";
+    }
+    applyIgdbMeta(item, c);
+    return;
+  }
+  if(c.src === "rawg"){
+    if(wantImg){
+      item.rawgId = Number(c.id);
+      item.thumbUrl = shrinkRawgImage(c.image);
+      item.appid = 0;
+      item.img = "";
+    }
+    applyRawgMeta(item, c);
+    return;
+  }
+  await sleep(400);
+  const det = await safeSteamDetails(c.id);
+  if(wantImg){
+    item.appid = Number(c.id);
+    item.img = "";
+    item.thumbUrl = (det && det.headerImage) || candThumb(c) || "";
+  }
+  if(det && det.data) fillSteamMeta(item, det.data);
+}
+
+// 画像は設定済みでIDもある場合は、検索せずIDからメタだけ取得する。戻り値: "done" | "none" | "skip" | null(ID無し)
+async function metaOnly(d){
+  if(d.appid > 0){
+    const det = await fetchSteamDetails(d.appid);
+    if(det && det.data){ fillSteamMeta(d, det.data); return "done"; }
+    return "none";
+  }
+  if(d.igdbId > 0){
+    if(!igdbReady()) return "skipIgdb";
+    const r = await igdbGameById(d.igdbId, d.gaming);
+    if(r){ applyIgdbMeta(d, r); return "done"; }
+    return "none";
+  }
+  if(d.rawgId > 0){
+    if(!rawgKey()) return "skipRawg";
+    const r = await rawgGameById(d.rawgId);
+    if(r){ applyRawgMeta(d, r); return "done"; }
+    return "none";
+  }
+  return null;
+}
+
+async function igdbGameById(id, platformName){
+  const body = 'fields name,first_release_date,genres.slug,' +
+    'release_dates.date,release_dates.platform.name,release_dates.region,release_dates.release_region.region;\n' +
+    'where id = ' + (Number(id) || 0) + ';\nlimit 1;';
+  const arr = await igdbQuery("games", body);
+  const g = Array.isArray(arr) ? arr[0] : null;
+  if(!g) return null;
+  return {
+    id: Number(g.id),
+    name: String(g.name || ""),
+    released: igdbReleased(g, IGDB_PLATFORM[platformName] || []),
+    genres: (Array.isArray(g.genres) ? g.genres : []).map(x => x && x.slug).filter(Boolean)
+  };
+}
+
+// 検索元の表示名と並び順
+const SRC_NAME = {steam: "Steam", igdb: "IGDB", rawg: "RAWG"};
+const SRC_ORDER = {steam: 0, igdb: 1, rawg: 2};
+
+// 完全一致の判定(IGDBは別名も見る)
+function candMatches(c, d){
+  if(sameTitle(c.name, d)) return true;
+  return c.src === "igdb" && (c.altNames || []).some(a => sameTitle(a, d));
+}
+
+// 1タイトルの処理。戻り値: {kind: "auto"|"pending"|"none"|"skip", results?, skipIgdb?, skipRawg?}
+// ctx.setSrc(src) で進捗表示の検索元を更新し、ctx.src に現在の検索元を持つ。
+async function processOne(d, wantImg, ctx){
+  if(!wantImg){
+    const m = await metaOnly(d);
+    if(m === "done") return {kind: "auto"};
+    if(m === "none") return {kind: "none"};
+    if(m === "skipIgdb") return {kind: "skip", skipIgdb: true};
+    if(m === "skipRawg") return {kind: "skip", skipRawg: true};
+  }
+  const order = d.gaming === "PC (Steam)" ? ["steam", "igdb", "rawg"] : ["igdb", "rawg"];
+  const out = {kind: "none", skipIgdb: false, skipRawg: false};
+  let called = false;
+  for(const src of order){
+    if(src === "igdb" && !igdbReady()){ out.skipIgdb = true; continue; }
+    if(src === "rawg" && !rawgKey()){ out.skipRawg = true; continue; }
+    if(called) await sleep(400);
+    called = true;
+    ctx.setSrc(src);
+    let res;
+    if(src === "steam"){
+      res = (await searchWithFallback(d.name)).map(c => Object.assign({src: "steam"}, c));
+    }else if(src === "igdb"){
+      res = (await igdbSearchWithFallback(d)).slice(0, 3).map(c => Object.assign({src: "igdb"}, c));
+    }else{
+      res = (await rawgSearchWithFallback(d)).slice(0, 3).map(c => Object.assign({src: "rawg"}, c));
+    }
+    if(!res.length) continue;
+    if(candMatches(res[0], d)){
+      await applyPick(d, res[0], wantImg);
+      out.kind = "auto";
+    }else{
+      out.kind = "pending";
+      out.results = res;
+    }
+    return out;
+  }
+  return out;
+}
+
+// list省略時は全タイトルが対象。opts.auto=true なら確認ダイアログ・空アラートを出さない。
+async function bulkFetch(list, opts){
+  if(busy) return;
+  opts = opts || {};
+  const targets = (Array.isArray(list) ? list : db).filter(isBulkTarget);
+  if(!targets.length){
+    if(!opts.auto) alert("対象(画像未設定、またはメタデータ未取得で発売日かジャンルが空)のタイトルはありません");
+    return;
+  }
+  if(!opts.auto && !confirm(targets.length + "件の画像・メタデータを取得します。完全一致したものは自動設定、それ以外は候補から選べます。よろしいですか？")) return;
+
+  busy = true;
+  $("g_btnBulk").disabled = true;
+  const pending = [];
+  let auto = 0, none = 0, skip = 0, skipI = 0, skipR = 0, failStreak = 0, stopped = "";
+
+  for(let i = 0; i < targets.length; i++){
+    const d = targets[i];
+    const wantImg = needImage(d);
+    const ctx = {
+      src: "",
+      setSrc(s){
+        ctx.src = s;
+        $("g_status").textContent = "取得中… " + (i + 1) + " / " + targets.length + "  " + d.name + " [" + SRC_NAME[s] + "]";
+      }
+    };
+    $("g_status").textContent = "取得中… " + (i + 1) + " / " + targets.length + "  " + d.name;
+    try{
+      const r = await processOne(d, wantImg, ctx);
+      failStreak = 0;
+      if(r.kind === "auto") auto++;
+      else if(r.kind === "pending") pending.push({item: d, results: r.results, wantImg});
+      else if(r.kind === "none") none++;
+      if(r.skipIgdb) skipI++;
+      if(r.skipRawg) skipR++;
+      if(r.skipIgdb || r.skipRawg) skip++;
+    }catch(e){
+      console.error(e);
+      const who = SRC_NAME[ctx.src] || "";
+      if(e && e.auth){
+        stopped = "IGDBの認証に失敗したため途中で中断しました(" + (e.message || "") + ")";
+        break;
+      }
+      if(e && e.status === 429){
+        stopped = (who || "外部サービス") + "の上限超過のため途中で中断しました";
+        break;
+      }
+      failStreak++;
+      if(failStreak >= 3){ stopped = "通信エラーが続いたため途中で中断しました(" + (e && e.message ? e.message : e) + ")"; break; }
+    }
+    await sleep(400);
+  }
+
+  await save();
+  render();
+  busy = false;
+  $("g_btnBulk").disabled = false;
+  $("g_status").textContent = (opts.prefix || "") +
+    "完了: 自動設定 " + auto + "件 / 要確認 " + pending.length + "件 / 見つからず " + none + "件 / スキップ " + skip + "件" +
+    (skip ? "（内訳: IGDB未設定 " + skipI + "件、RAWG未設定 " + skipR + "件）" : "") +
+    (stopped ? " ※" + stopped : "");
+  if(pending.length) openReview(pending);
+}
+
+function openReview(pending){
+  const list = $("g_reviewList");
+  list.textContent = "";
+  pending.forEach(p => {
+    const row = document.createElement("div");
+    row.className = "reviewrow";
+    const title = document.createElement("strong");
+    title.textContent = p.item.name;
+    row.appendChild(title);
+    const onPick = async pick => {
+      await applyPick(p.item, pick, p.wantImg);
+      await save();
+      render();
+      row.remove();
+    };
+    // 検索元の順(Steam、IGDB、RAWG)に並べ、各候補の前に検索元の名前を付ける
+    const sorted = p.results.map((c, i) => ({c, i}))
+      .sort((a, b) => (SRC_ORDER[a.c.src] - SRC_ORDER[b.c.src]) || (a.i - b.i))
+      .map(x => x.c);
+    sorted.forEach(c => {
+      const lab = document.createElement("div");
+      lab.className = "hint";
+      lab.textContent = "[" + (SRC_NAME[c.src] || c.src) + "]";
+      row.appendChild(lab);
+      row.appendChild(
+        c.src === "rawg" ? rawgCandidateButton(c, onPick)
+        : c.src === "igdb" ? igdbCandidateButton(c, onPick)
+        : candidateButton(c, onPick)
+      );
+    });
+    const skip = document.createElement("button");
+    skip.textContent = "スキップ";
+    skip.addEventListener("click", () => row.remove());
+    row.appendChild(skip);
+    list.appendChild(row);
+  });
+  $("g_reviewModal").classList.add("open");
+}
+
+
+/* ===== メタデータ(発売日・ジャンル)一括取得 ===== */
+function parseSteamDate(data){
+  const rd = data && data.release_date;
+  if(!rd || rd.coming_soon) return "";
+  const s = String(rd.date || "").trim();
+  if(!s) return "";
+  const MON = {jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+  const fmt = (y, m, d) => {
+    y = Number(y); m = Number(m); d = Number(d);
+    if(!(y >= 1970 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31)) return "";
+    const t = new Date(Date.UTC(y, m - 1, d));
+    if(t.getUTCFullYear() !== y || t.getUTCMonth() !== m - 1 || t.getUTCDate() !== d) return "";
+    return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+  };
+  let m = s.match(/^(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日$/);
+  if(m) return fmt(m[1], m[2], m[3]);
+  m = s.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})$/);      // 9 Nov, 2021
+  if(m) return fmt(m[3], MON[m[2].slice(0, 3).toLowerCase()], m[1]);
+  m = s.match(/^([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})$/);      // Nov 9, 2021
+  if(m) return fmt(m[3], MON[m[1].slice(0, 3).toLowerCase()], m[2]);
+  return "";
+}
+
+function mapSteamGenre(data){
+  const list = (data && Array.isArray(data.genres) ? data.genres : [])
+    .map(g => String((g && g.description) || "").trim().toLowerCase());
+  // 優先順位順: レース > スポーツ > RPG > シミュレーション(ストラテジー含む) > アドベンチャー > アクション
+  const rules = [
+    ["レース(RCG/RCE)", ["レース", "racing"]],
+    ["スポーツ(SPG/SPT)", ["スポーツ", "sports"]],
+    ["ロールプレイング(RPG)", ["rpg", "ロールプレイング"]],
+    ["シミュレーション(SLG/SIM)", ["シミュレーション", "simulation", "ストラテジー", "strategy"]],
+    ["アドベンチャー(ADV)", ["アドベンチャー", "adventure"]],
+    ["アクション(ACT)", ["アクション", "action"]]
+  ];
+  for(const [genre, keys] of rules){
+    if(list.some(x => keys.includes(x))) return genre;
+  }
+  return "";
+}
+
+/* ===== 初期化 ===== */
+async function init(){
+  // ゲーム機フィルタ
+  const pfSel = $("g_platformFilter"); pfSel.textContent = "";
+  const all = document.createElement("option");
+  all.value = ""; all.textContent = "すべてのゲーム機";
+  pfSel.appendChild(all);
+  [...$("g_gaming").options].forEach(o => {
+    if(!o.value) return;
+    const c = document.createElement("option");
+    c.value = o.value; c.textContent = o.textContent; c.disabled = o.disabled;
+    pfSel.appendChild(c);
+  });
+
+  let r = {};
+  try{ r = await gStoreGet(["db"]); }catch(e){ console.error(e); }
+  db = normList(r.db);
+  await loadSettings();
+  const bg = $("g_bulkGaming"); bg.textContent = "";
+  [...$("g_gaming").options].forEach(o => bg.appendChild(o.cloneNode(true)));
+  bg.value = settings.lastGaming || "";
+
+
+  $("g_btnAdd").addEventListener("click", addData);
+  $("g_btnCsv").addEventListener("click", downloadCSV);
+  $("g_btnJsonOut").addEventListener("click", downloadJSON);
+  $("g_btnJsonIn").addEventListener("click", () => $("g_jsonFile").click());
+  $("g_jsonFile").addEventListener("change", e => { importJSON(e.target.files[0]); e.target.value = ""; });
+  $("g_btnBulk").addEventListener("click", () => bulkFetch());
+  $("g_bulkAuto").checked = !!settings.bulkAuto;
+  $("g_bulkAuto").addEventListener("change", () => saveSettings({bulkAuto: $("g_bulkAuto").checked}));
+  $("g_btnBulkAdd").addEventListener("click", bulkAddTitles);
+  $("g_btnBulkPaste").addEventListener("click", bulkPaste);
+  $("g_bulkText").addEventListener("input", updateBulkInfo);
+  $("g_search").addEventListener("input", render);
+  $("g_platformFilter").addEventListener("change", render);
+
+  $("g_thumbApply").addEventListener("click", applyThumb);
+  $("g_thumbAuto").addEventListener("click", autoSearchOne);
+  $("g_thumbFileBtn").addEventListener("click", () => $("g_thumbFile").click());
+  $("g_thumbFile").addEventListener("change", e => loadThumbFile(e.target));
+  $("g_thumbRawg").addEventListener("click", rawgSearchOne);
+  $("g_thumbNameEn").addEventListener("change", async () => {
+    const it = db.find(d => d.id === thumbTargetId);
+    if(!it) return;
+    it.nameEn = $("g_thumbNameEn").value.trim();
+    await save();
+  });
+  $("g_btnSettings").addEventListener("click", openSettings);
+  $("g_rawgSave").addEventListener("click", rawgSaveKey);
+  $("g_rawgTest").addEventListener("click", rawgTestKey);
+  $("g_igdbSave").addEventListener("click", igdbSaveKeys);
+  $("g_igdbTest").addEventListener("click", igdbTestConn);
+  $("g_thumbIgdb").addEventListener("click", igdbSearchOne);
+  $("g_rawgClose").addEventListener("click", () => $("g_settingsModal").classList.remove("open"));
+  $("g_settingsModal").addEventListener("click", e => { if(e.target === $("g_settingsModal")) $("g_settingsModal").classList.remove("open"); });
+  $("g_thumbOpen").addEventListener("click", openSteamPage);
+  $("g_thumbClear").addEventListener("click", clearThumb);
+  $("g_thumbClose").addEventListener("click", closeThumb);
+  $("g_thumbModal").addEventListener("click", e => { if(e.target === $("g_thumbModal")) closeThumb(); });
+
+  $("g_editSave").addEventListener("click", saveEdit);
+  $("g_editCancel").addEventListener("click", closeEdit);
+  $("g_editModal").addEventListener("click", e => { if(e.target === $("g_editModal")) closeEdit(); });
+
+  $("g_reviewClose").addEventListener("click", () => $("g_reviewModal").classList.remove("open"));
+
+  render();
+}
+
+
+      return { init, render, seedFromDevData };
+      async function seedFromDevData() {
+        const r = await gStoreGet(["db"]);
+        if (!r.db || !r.db.length) {
+          const items = (devData && devData.games && devData.games.items) || [];
+          if (items.length) {
+            const seeded = items.map((i) => normRec({
+              id: Number(i.id) || 0, name: i.title, reledate: i.date,
+              gaming: i.console, genre: i.genre, purchase: i.price,
+              shop: i.surugaya, yahoo: i.yahoo, img: i.img
+            }, 0));
+            await gStoreSet({ db: normList(seeded) });
+          }
+        }
+      }
+    })();
+    (async () => { await gApp.seedFromDevData(); await gApp.init(); })();
+  } else {
+    gApp.init();
+  }
 }
 
 /* ---------- ウィンドウ操作 ---------- */
