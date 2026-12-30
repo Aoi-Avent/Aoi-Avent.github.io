@@ -172,6 +172,8 @@ body[data-theme="vista"] .chip[aria-pressed="true"]{background:linear-gradient(1
 .card.selected{border-color:#2f5fe0;box-shadow:0 0 0 2px #a9c8f5}
 body[data-theme="vista"] .card{background:rgba(255,255,255,.85);border-color:rgba(140,175,205,.55);border-radius:7px}
 body[data-theme="vista"] .card:hover{border-color:#4da3d8;box-shadow:0 3px 12px rgba(30,110,170,.25)}
+.card .thumb{width:100%;aspect-ratio:16/10;object-fit:cover;object-position:top;border:1px solid #d4d0c8;border-radius:4px;background:#eef2f8}
+.list .card .thumb{display:none}
 .card .top{display:flex;gap:9px;align-items:flex-start}
 .card .glyph{flex:none;width:34px;height:34px}
 .card .glyph svg{width:100%;height:100%}
@@ -644,8 +646,8 @@ body[data-theme="vista"] .mon-tool h3{color:#14425f}
           <span class="sub" id="mainSub">GitHub から読み込み中…</span>
         </div>
         <div id="filterbar">
-          <button class="chip" data-filter="pages" aria-pressed="true">Pages 公開中</button>
-          <button class="chip" data-filter="all" aria-pressed="false">すべて</button>
+          <button class="chip" data-filter="pages" aria-pressed="false">Pages 公開中</button>
+          <button class="chip" data-filter="all" aria-pressed="true">すべて</button>
           <button class="chip" data-filter="pins" aria-pressed="false">★ お気に入り</button>
           <button class="chip" data-filter="recent" aria-pressed="false">最近開いた</button>
           <button class="chip" id="viewToggle" aria-pressed="false" title="表示切替">一覧表示</button>
@@ -793,7 +795,7 @@ const store = {
 };
 
 let repos = withExtra(FALLBACK);
-let filter = "pages", query = "", sortBy = "updated", listView = false;
+let filter = "all", query = "", sortBy = "updated", listView = false;
 let selected = null, fetchedAt = null, stale = true;
 let pins = new Set(store.get("aoi-start-pins", []));
 let recent = store.get("aoi-start-recent", []);
@@ -820,6 +822,11 @@ function fmtDate(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate();
+}
+function thumbUrl(r) {
+  const url = pagesUrl(r);
+  if (url) return "https://s0.wp.com/mshots/v1/" + encodeURIComponent(url) + "?w=480";
+  return "https://opengraph.githubassets.com/1/" + USER + "/" + r.name;
 }
 function glyphFor(r) { return pagesUrl(r) ? GLYPH.globe : (r.language ? GLYPH.code : GLYPH.folder); }
 
@@ -886,6 +893,7 @@ function render() {
           aria-label="${esc(r.name)}">
         <button class="pin ${pins.has(r.name) ? "on" : ""}" data-pin="${esc(r.name)}"
           title="${pins.has(r.name) ? "お気に入りから外す" : "お気に入りに追加"}">${pins.has(r.name) ? "★" : "☆"}</button>
+        <img class="thumb" loading="lazy" alt="" src="${esc(thumbUrl(r))}" onerror="this.style.display='none'">
         <div class="top">
           <span class="glyph">${glyphFor(r)}</span>
           <div style="min-width:0;padding-right:22px">
